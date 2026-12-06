@@ -488,7 +488,12 @@ fn draw_target_text(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         while s > 0 && app.target.get(s) != Some(&' ') && app.target.get(s) != Some(&'\n') {
             s -= 1;
         }
-        if app.target.get(s) == Some(&' ') || app.target.get(s) == Some(&'\n') { s + 1 } else { s }
+        let start = if app.target.get(s) == Some(&' ') || app.target.get(s) == Some(&'\n') {
+            s + 1
+        } else {
+            s
+        };
+        start.min(app.target.len())
     } else {
         0
     };
@@ -548,6 +553,8 @@ fn draw_target_text(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             current_spans.push(Span::styled(expected.to_string(), style));
         }
     }
+    lines.push(Line::from(current_spans));
+
     let is_rust = app.practice_domain == crate::app::PracticeDomain::RustCode;
     if is_rust {
         for line in &mut lines {
@@ -571,7 +578,10 @@ fn draw_target_text(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let inner_width = area.width.saturating_sub(2 + gutter_margin).max(10) as usize;
     let inner_height = area.height.saturating_sub(2);
 
-    let (cursor_line, total_lines) = cursor_line_and_total_lines(&app.target, app.typed.len(), inner_width);
+    let visible_target = &app.target[slice_start..];
+    let visible_cursor = app.typed.len().saturating_sub(slice_start);
+    let (cursor_line, total_lines) =
+        cursor_line_and_total_lines(visible_target, visible_cursor, inner_width);
 
     let scroll_y = if total_lines > inner_height && inner_height > 0 {
         let half = inner_height / 2;
@@ -745,6 +755,28 @@ fn draw_dashboard_tabs(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn render_target_to_string(app: &App, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let theme = app.theme();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw_target_text(frame, area, app, &theme);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..height {
+            for x in 0..width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
 
     #[test]
     fn test_cursor_line_and_total_lines_calculation() {
@@ -758,5 +790,60 @@ mod tests {
         // Near the end
         let (cur_line_end, _) = cursor_line_and_total_lines(&target, target.len(), width);
         assert!(cur_line_end >= 2);
+    }
+
+    #[test]
+    fn test_natural_language_paragraph_is_rendered() {
+        let mut app = App::new();
+        app.practice_domain = crate::app::PracticeDomain::NaturalLanguage;
+        app.round_length = crate::app::RoundLength::Words30;
+        let paragraph = "Brave frogs bravely gathered fresh berries near the river.";
+        app.target = paragraph.chars().collect();
+
+        let rendered = render_target_to_string(&app, 80, 7);
+        assert!(
+            rendered.contains("Brave frogs bravely"),
+            "Natural language paragraph should be visible in rendered buffer:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("berries near the river."),
+            "End of natural language paragraph should be visible in rendered buffer:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn test_rust_drill_final_line_is_rendered() {
+        let mut app = App::new();
+        app.practice_domain = crate::app::PracticeDomain::RustCode;
+        app.round_length = crate::app::RoundLength::Words15;
+        app.target = "fn main() {\n    let alpha = 1;\n    let omega = 2;\n}".chars().collect();
+
+        let rendered = render_target_to_string(&app, 80, 8);
+        assert!(rendered.contains("fn main() {"), "Missing first Rust line:\n{rendered}");
+        assert!(rendered.contains("let alpha = 1;"), "Missing middle Rust line:\n{rendered}");
+        assert!(rendered.contains("let omega = 2;"), "Missing third Rust line:\n{rendered}");
+        assert!(rendered.contains("    }"), "Missing final closing brace line:\n{rendered}");
+    }
+
+    #[test]
+    fn test_timed_sprint_paragraph_stays_visible_after_slice_advance() {
+        let mut app = App::new();
+        app.practice_domain = crate::app::PracticeDomain::NaturalLanguage;
+        app.round_length = crate::app::RoundLength::Sprint15;
+        let text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen";
+        app.target = text.chars().collect();
+        for &c in &app.target[..65] {
+            app.typed.push(crate::app::TypedChar {
+                expected: c,
+                actual: c,
+                at: std::time::Instant::now(),
+            });
+        }
+
+        let rendered = render_target_to_string(&app, 60, 5);
+        assert!(
+            rendered.contains("sixteen"),
+            "Upcoming text in timed sprint should remain visible:\n{rendered}"
+        );
     }
 }
