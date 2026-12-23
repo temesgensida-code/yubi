@@ -31,13 +31,28 @@ impl PacerMode {
     }
 
     pub fn next(&self) -> PacerMode {
-        let idx = PacerMode::ALL.iter().position(|m| m == self).unwrap_or(0);
-        PacerMode::ALL[(idx + 1) % PacerMode::ALL.len()]
+        match self {
+            Self::Target(current) => Self::ALL
+                .iter()
+                .copied()
+                .find(|mode| matches!(mode, Self::Target(wpm) if wpm > current))
+                .unwrap_or(Self::PersonalBest),
+            Self::Off => Self::Target(40),
+            Self::PersonalBest => Self::Off,
+        }
     }
 
     pub fn prev(&self) -> PacerMode {
-        let idx = PacerMode::ALL.iter().position(|m| m == self).unwrap_or(0);
-        PacerMode::ALL[(idx + PacerMode::ALL.len() - 1) % PacerMode::ALL.len()]
+        match self {
+            Self::Target(current) => Self::ALL
+                .iter()
+                .rev()
+                .copied()
+                .find(|mode| matches!(mode, Self::Target(wpm) if wpm < current))
+                .unwrap_or(Self::Off),
+            Self::Off => Self::PersonalBest,
+            Self::PersonalBest => Self::Target(120),
+        }
     }
 }
 

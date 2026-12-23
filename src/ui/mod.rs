@@ -1,13 +1,10 @@
-//! All ratatui rendering lives here, kept separate from state/event
-//! handling so the drawing code stays pure: `draw` only reads `&App`
-//! (aside from the two stateful widgets - the finger list - which need
-//! `&mut` for their `ListState`).
+//! Terminal rendering. Only the history viewport updates navigation state.
 
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Gauge, Paragraph, Sparkline, Tabs, Wrap},
+    widgets::{Gauge, Paragraph, Tabs, Wrap},
     Frame,
 };
 
@@ -23,23 +20,35 @@ pub mod levels;
 pub mod metronome;
 pub mod trends;
 
-const MIN_WIDTH: u16 = 70;
-const MIN_HEIGHT: u16 = 20;
+pub const MIN_WIDTH: u16 = 60;
+pub const MIN_HEIGHT: u16 = 20;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let size = frame.area();
     let theme = app.theme();
-
     if size.width < MIN_WIDTH || size.height < MIN_HEIGHT {
-        draw_too_small(frame, size, &theme);
+        let msg = format!("Resize to at least {MIN_WIDTH} × {MIN_HEIGHT} to practice.\nEsc: back  •  Ctrl+C: quit");
+        frame.render_widget(
+            Paragraph::new(msg)
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(theme.warning)),
+            size,
+        );
         return;
     }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(0), Constraint::Length(1)])
-        .split(size);
-
+    let notice = app
+        .history_error
+        .as_ref()
+        .or(app.settings_error.as_ref())
+        .or(app.history_warning.as_ref())
+        .or(app.status_message.as_ref());
+    let footer_height = if notice.is_some() { 3 } else { 2 };
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(footer_height),
+    ])
+    .split(size);
     draw_header(frame, chunks[0], app, &theme);
     match app.mode {
         Mode::Consent => draw_consent(frame, chunks[1], &theme),
@@ -51,14 +60,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_footer(frame, chunks[2], app, &theme);
 }
 
-fn draw_too_small(frame: &mut Frame, area: Rect, theme: &Theme) {
-    let msg = format!(
-        "Terminal too small.\nResize to at least {MIN_WIDTH}x{MIN_HEIGHT} to continue."
-    );
-    let para = Paragraph::new(msg)
-        .alignment(Alignment::Center)
-        .style(Style::default().fg(theme.warning));
-    frame.render_widget(para, area);
+pub fn percent(value: Option<f64>) -> String {
+    value.map_or_else(|| "—".into(), |value| format!("{value:.1}%"))
 }
 
 /// Computes a `Rect` of exactly `height` rows, horizontally centered at
@@ -96,240 +99,208 @@ const YUBI_ASCII_LOGO: &[&str] = &[
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let title = match app.mode {
-        Mode::Consent => "Yubi — Welcome",
-        Mode::Setup => "Yubi — Setup",
-        Mode::Typing => "Yubi — Practice Round",
-        Mode::Debrief => "Yubi — Instant Replay Debrief",
-        Mode::Dashboard => "Yubi — Progress Dashboard",
+        Mode::Consent => "Welcome",
+        Mode::Setup => "Setup",
+        Mode::Typing => "Practice",
+        Mode::Debrief => "Round debrief",
+        Mode::Dashboard => "Progress dashboard",
     };
-    let subtitle = match app.mode {
-        Mode::Consent => "y: yes, save my progress   n: no, don't save   F2: theme   Esc: quit".to_string(),
-        Mode::Setup => "↑/↓ or Tab: switch field   ←/→: change value   Enter: start   F2: theme   Esc: quit".to_string(),
-        Mode::Typing => match app.practice_domain {
-            crate::app::PracticeDomain::RustCode => format!(
-                "Rust: {} • {} • {} • {} • F2: theme • Esc: quit",
-                app.rust_topic.short_name(),
-                app.level.label_for_domain(app.practice_domain),
-                app.layout.label(),
-                app.round_length.label()
-            ),
-            crate::app::PracticeDomain::NaturalLanguage => format!(
-                "{} • {} • {} • {} • F2: theme • Esc: quit • Backspace/Ctrl+W: correct",
-                app.layout.label(),
-                app.level.label(),
-                app.training_mode.label(),
-                app.round_length.label()
-            ),
-        },
-        Mode::Debrief => "r: retry same text • w: drill weak • Enter: next round • Tab: dashboard • Esc: setup".to_string(),
-        Mode::Dashboard => format!(
-            "Total Sessions: {}  •  F2: Theme ({})  •  r: Setup  •  Esc/q: Quit",
-            app.history.sessions.len(),
+    let detail = match app.mode {
+        Mode::Typing => format!("{}  •  {}", app.layout.label(), app.round_length.label()),
+        Mode::Setup => format!(
+            "{}  •  {}",
+            if app.track_progress == Some(true) {
+                "Tracking on"
+            } else {
+                "Tracking off"
+            },
             app.theme_id.label()
         ),
+        _ => app.theme_id.label().to_string(),
     };
-    let para = Paragraph::new(subtitle)
-        .block(theme.block(title))
-        .alignment(Alignment::Left);
-    frame.render_widget(para, area);
+    let line = Line::from(vec![
+        Span::styled(
+            " YUBI ",
+            Style::default()
+                .fg(theme.cursor_fg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("  {title}  "),
+            Style::default()
+                .fg(theme.title)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(detail, Style::default().fg(theme.muted)),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let text = if let Some(ref msg) = app.status_message {
-        msg.clone()
-    } else {
-        match app.mode {
-            Mode::Dashboard => match app.dashboard_tab {
-                DashboardTab::KeyboardHeatmap => {
-                    "[1-5] Tab  •  [t] Time  •  [l] Level  •  [m] Mode  •  [h] Heatmap  •  [↑↓←→] Key  •  [r] Setup  •  [q] Quit".to_string()
-                }
-                DashboardTab::SessionHistory => {
-                    "[1-5] Tab  •  [t] Time  •  [l] Level  •  [m] Mode  •  [↑↓] Row  •  [PgUp/PgDn] Page  •  [Home/End] Edge  •  [r] Setup  •  [q] Quit".to_string()
-                }
-                _ => {
-                    "[1-5] Tab  •  [Tab/Shift+Tab] Next/Prev  •  [t] Time  •  [l] Level  •  [m] Mode  •  [r] Setup  •  [q] Quit".to_string()
-                }
-            },
-            Mode::Typing => {
-                "Type text shown above. Ctrl+W delete word, Ctrl+R restart, Esc quit.".to_string()
-            }
-            Mode::Setup => {
-                "↑/↓/Tab: Focus  •  ←/→: Cycle  •  Enter: Start Round  •  F2: Theme  •  Esc: Quit".to_string()
-            }
-            Mode::Debrief => {
-                "r: retry same round  •  w: drill weakest finger  •  Enter: next round  •  Tab: dashboard  •  Esc: setup".to_string()
-            }
-            Mode::Consent => "Ready.".to_string(),
-        }
+    let controls = match app.mode {
+        Mode::Consent => "[y] Save progress   [n] Practice locally   [Esc] Quit",
+        Mode::Setup => "[↑↓/Tab] Focus  [←→] Change  [Enter] Start  [d] Dashboard\n[p] Tracking  [F2] Theme  [Esc] Quit  [s] Retry save",
+        Mode::Typing => "[Backspace] Correct  [Ctrl+W] Delete word  [Ctrl+R] Restart  [Esc] Cancel",
+        Mode::Debrief => "[r] Retry  [w] Weak-finger drill  [Enter] Next  [Tab] Dashboard  [Esc] Setup",
+        Mode::Dashboard => match app.dashboard_tab {
+            DashboardTab::KeyboardHeatmap => "[1–5] Tab  [t/l/m/k] Filter  [h] Heatmap  [↑↓←→] Key  [Esc] Setup  [q] Quit",
+            DashboardTab::SessionHistory => "[1–5] Tab  [t/l/m/k] Filter  [↑↓/PgUp/PgDn] Scroll  [Home/End] Jump\n[Esc] Setup  [s] Retry save  [q] Quit",
+            _ => "[1–5/Tab] View  [t/l/m/k] Filter  [Esc] Setup  [s] Retry save  [q] Quit",
+        },
     };
-    let para = Paragraph::new(text).style(Style::default().fg(theme.muted));
-    frame.render_widget(para, area);
+    let warning = app
+        .history_error
+        .as_ref()
+        .or(app.settings_error.as_ref())
+        .or(app.history_warning.as_ref());
+    let notice = warning.or(app.status_message.as_ref());
+    let parts = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(u16::from(notice.is_some())),
+    ])
+    .split(area);
+    frame.render_widget(
+        Paragraph::new(controls)
+            .wrap(Wrap { trim: true })
+            .style(Style::default().fg(theme.muted)),
+        parts[0],
+    );
+    if let Some(notice) = notice {
+        frame.render_widget(
+            Paragraph::new(notice.as_str()).style(Style::default().fg(if warning.is_some() {
+                theme.warning
+            } else {
+                theme.accent
+            })),
+            parts[1],
+        );
+    }
 }
-
-// ---------------------------------------------------------------------
-// Consent screen (first launch only)
-// ---------------------------------------------------------------------
 
 fn draw_consent(frame: &mut Frame, area: Rect, theme: &Theme) {
-    let main_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(7),
-            Constraint::Min(11),
-        ])
-        .split(area);
-
-    let logo_text: Vec<Line> = YUBI_ASCII_LOGO
+    let chunks = Layout::vertical([Constraint::Length(7), Constraint::Min(0)]).split(area);
+    let logo: Vec<Line> = YUBI_ASCII_LOGO
         .iter()
-        .map(|line| Line::from(Span::styled(*line, Style::default().fg(theme.brand).add_modifier(Modifier::BOLD))))
+        .map(|line| Line::styled(*line, Style::default().fg(theme.accent)))
         .collect();
-    let logo_para = Paragraph::new(logo_text).alignment(Alignment::Center);
-    frame.render_widget(logo_para, main_layout[0]);
-
-    let block_area = centered_rect(70, 11, main_layout[1]);
-    let text = vec![
-        Line::from("Track your progress across sessions?"),
+    frame.render_widget(Paragraph::new(logo).alignment(Alignment::Center), chunks[0]);
+    let panel = centered_rect(92, 9, chunks[1]);
+    let lines = vec![
+        Line::from("Save progress across sessions?"),
         Line::from(""),
-        Line::from(
-            "If yes, each round's per-finger accuracy and WPM is saved to a small",
-        ),
-        Line::from(
-            "JSON file on this machine to visualize your improvement in the dashboard.",
-        ),
-        Line::from("If no, nothing is written to disk — rounds still work, but local"),
-        Line::from("progress tracking is unavailable."),
+        Line::from("Yubi stores round statistics on your computer when tracking is on."),
+        Line::from("With tracking off, practice and analytics work in memory."),
+        Line::from("Preferences are saved locally. Toggle tracking in Setup with p."),
         Line::from(""),
-        Line::from(Span::styled(
-            "y: yes, track progress locally      n: no, don't track",
-            Style::default().fg(theme.accent).add_modifier(Modifier::BOLD),
-        )),
+        Line::styled(
+            "[y] Enable tracking        [n] Practice without saving",
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
     ];
-    let para = Paragraph::new(text)
-        .alignment(Alignment::Center)
-        .wrap(Wrap { trim: true })
-        .block(theme.block("Before we start"));
-    frame.render_widget(para, block_area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true })
+            .block(theme.block("Progress tracking")),
+        panel,
+    );
 }
 
-// ---------------------------------------------------------------------
-// Setup screen
-// ---------------------------------------------------------------------
-
 fn draw_setup(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let main_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(7),
-            Constraint::Min(12),
-        ])
-        .split(area);
-
-    let logo_text: Vec<Line> = YUBI_ASCII_LOGO
-        .iter()
-        .map(|line| Line::from(Span::styled(*line, Style::default().fg(theme.brand).add_modifier(Modifier::BOLD))))
-        .collect();
-    let logo_para = Paragraph::new(logo_text).alignment(Alignment::Center);
-    frame.render_widget(logo_para, main_layout[0]);
-
-    let block_area = centered_rect(68, 23, main_layout[1]);
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Length(3),
-            Constraint::Length(3),
-            Constraint::Length(3),
-            Constraint::Length(3),
-            Constraint::Length(3),
-            Constraint::Length(3),
-        ])
-        .split(block_area);
-
-    let domain_block = if app.setup_focus == SetupField::Domain {
-        theme.block_focused("Practice Type (focused)")
+    let show_logo = area.height >= 28;
+    let chunks = Layout::vertical([
+        Constraint::Length(if show_logo { 7 } else { 2 }),
+        Constraint::Min(0),
+    ])
+    .split(area);
+    if show_logo {
+        let logo: Vec<Line> = YUBI_ASCII_LOGO
+            .iter()
+            .map(|line| Line::styled(*line, Style::default().fg(theme.accent)))
+            .collect();
+        frame.render_widget(Paragraph::new(logo).alignment(Alignment::Center), chunks[0]);
     } else {
-        theme.block("Practice Type")
-    };
-    let domain_text = format!("◀   {}   ▶", app.practice_domain.label());
-    let domain_para = Paragraph::new(domain_text)
-        .alignment(Alignment::Center)
-        .block(domain_block);
-    frame.render_widget(domain_para, rows[0]);
-
-    let (topic_title, topic_text) = match app.practice_domain {
-        crate::app::PracticeDomain::NaturalLanguage => (
-            if app.setup_focus == SetupField::TopicOrTraining { "Training Mode (focused)" } else { "Training Mode" },
-            format!("◀   {}   ▶", app.training_mode.label()),
+        frame.render_widget(
+            Paragraph::new("Choose your practice settings")
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(theme.title)),
+            chunks[0],
+        );
+    }
+    let values = [
+        (
+            SetupField::Domain,
+            "Practice",
+            app.practice_domain.label().to_string(),
         ),
-        crate::app::PracticeDomain::RustCode => (
-            if app.setup_focus == SetupField::TopicOrTraining { "Rust Topic (focused)" } else { "Rust Topic" },
-            format!("◀   {}   ▶", app.rust_topic.label()),
+        (
+            SetupField::TopicOrTraining,
+            if app.practice_domain == crate::app::PracticeDomain::RustCode {
+                "Rust topic"
+            } else {
+                "Training"
+            },
+            if app.practice_domain == crate::app::PracticeDomain::RustCode {
+                app.rust_topic.label().into()
+            } else {
+                app.training_mode.label().into()
+            },
         ),
-    };
-    let topic_block = if app.setup_focus == SetupField::TopicOrTraining {
-        theme.block_focused(topic_title)
-    } else {
-        theme.block(topic_title)
-    };
-    let topic_para = Paragraph::new(topic_text)
-        .alignment(Alignment::Center)
-        .block(topic_block);
-    frame.render_widget(topic_para, rows[1]);
-
-    let level_block = if app.setup_focus == SetupField::Level {
-        theme.block_focused("Difficulty (focused)")
-    } else {
-        theme.block("Difficulty")
-    };
-    let level_text = format!("◀   {}   ▶", app.level.label_for_domain(app.practice_domain));
-    let level_para = Paragraph::new(level_text)
-        .alignment(Alignment::Center)
-        .block(level_block);
-    frame.render_widget(level_para, rows[2]);
-
-    let length_block = if app.setup_focus == SetupField::Length {
-        theme.block_focused("Round Length (focused)")
-    } else {
-        theme.block("Round Length")
-    };
-    let length_text = format!("◀   {}   ▶", app.round_length.label());
-    let length_para = Paragraph::new(length_text)
-        .alignment(Alignment::Center)
-        .block(length_block);
-    frame.render_widget(length_para, rows[3]);
-
-    let layout_block = if app.setup_focus == SetupField::Layout {
-        theme.block_focused("Keyboard Layout (focused)")
-    } else {
-        theme.block("Keyboard Layout")
-    };
-    let layout_text = format!("◀   {}   ▶", app.layout.label());
-    let layout_para = Paragraph::new(layout_text)
-        .alignment(Alignment::Center)
-        .block(layout_block);
-    frame.render_widget(layout_para, rows[4]);
-
-    let thumb_block = if app.setup_focus == SetupField::Thumb {
-        theme.block_focused("Spacebar Thumb (focused)")
-    } else {
-        theme.block("Spacebar Thumb")
-    };
-    let thumb_text = format!("◀   {}   ▶", app.thumb_preference.label());
-    let thumb_para = Paragraph::new(thumb_text)
-        .alignment(Alignment::Center)
-        .block(thumb_block);
-    frame.render_widget(thumb_para, rows[5]);
-
-    let pacer_block = if app.setup_focus == SetupField::Pacer {
-        theme.block_focused("Ghost Pacer (focused)")
-    } else {
-        theme.block("Ghost Pacer")
-    };
-    let pacer_text = format!("◀   {}   ▶", app.ghost_pacer.mode.label());
-    let pacer_para = Paragraph::new(pacer_text)
-        .alignment(Alignment::Center)
-        .block(pacer_block);
-    frame.render_widget(pacer_para, rows[6]);
+        (
+            SetupField::Level,
+            "Difficulty",
+            app.level.label_for_domain(app.practice_domain).into(),
+        ),
+        (
+            SetupField::Length,
+            "Duration",
+            app.round_length.label().into(),
+        ),
+        (SetupField::Layout, "Keyboard", app.layout.label().into()),
+        (
+            SetupField::Thumb,
+            "Spacebar",
+            app.thumb_preference.label().into(),
+        ),
+        (
+            SetupField::Pacer,
+            "Ghost pacer",
+            app.ghost_pacer.mode.label(),
+        ),
+    ];
+    let panel = centered_rect(if area.width >= 100 { 76 } else { 96 }, 16, chunks[1]);
+    let block = theme.block("Round configuration");
+    let inner = block.inner(panel);
+    frame.render_widget(block, panel);
+    let row_height = if inner.height >= 14 { 2 } else { 1 };
+    for (index, (field, label, value)) in values.iter().enumerate() {
+        let selected = *field == app.setup_focus;
+        let row = Rect::new(
+            inner.x,
+            inner.y + index as u16 * row_height,
+            inner.width,
+            row_height.min(inner.height.saturating_sub(index as u16 * row_height)),
+        );
+        let marker = if selected { " ▸ " } else { "   " };
+        let label_style = Style::default().fg(if selected { theme.accent } else { theme.muted });
+        let value_style = if selected {
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.untyped_current_word)
+        };
+        let line = Line::from(vec![
+            Span::styled(format!("{marker}{label:<11}"), label_style),
+            Span::styled(if selected { "‹ " } else { "  " }, value_style),
+            Span::styled(value.as_str(), value_style),
+            Span::styled(if selected { " ›" } else { "" }, value_style),
+        ]);
+        frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), row);
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -355,103 +326,70 @@ fn current_word_bounds(target: &[char], cursor: usize) -> (usize, usize) {
 }
 
 fn draw_typing(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let show_full_keyboard = area.height >= 26 && area.width >= 75;
-    let min_height: u16 = if show_full_keyboard { 24 } else { 18 };
-    let content_height = area
-        .height
-        .saturating_sub(1)
-        .min(32)
-        .max(min_height.min(area.height.saturating_sub(1)));
-    let centered = centered_rect(80, content_height, area);
-
-    if show_full_keyboard {
-        let rows = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1), // next-finger hint
-                Constraint::Min(3),    // target text
-                Constraint::Length(3), // progress gauge
-                Constraint::Length(1), // cadence metronome
-                Constraint::Length(3), // live stats line
-                Constraint::Length(8), // live interactive keyboard & heatmap
-            ])
-            .split(centered);
-
-        draw_next_finger_hint(frame, rows[0], app, theme);
-        draw_target_text(frame, rows[1], app, theme);
-        draw_progress_gauge(frame, rows[2], app, theme);
-        metronome::draw_cadence_metronome(frame, rows[3], app, theme);
-        draw_live_stats(frame, rows[4], app, theme);
-        keyboard_live::draw_live_keyboard(frame, rows[5], app, theme);
-    } else {
-        let rows = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1), // next-finger hint
-                Constraint::Min(3),    // target text
-                Constraint::Length(3), // progress gauge
-                Constraint::Length(1), // cadence metronome
-                Constraint::Length(3), // live stats line
-                Constraint::Length(2), // compact keyboard strip
-            ])
-            .split(centered);
-
-        draw_next_finger_hint(frame, rows[0], app, theme);
-        draw_target_text(frame, rows[1], app, theme);
-        draw_progress_gauge(frame, rows[2], app, theme);
-        metronome::draw_cadence_metronome(frame, rows[3], app, theme);
-        draw_live_stats(frame, rows[4], app, theme);
-        keyboard_live::draw_live_keyboard(frame, rows[5], app, theme);
-    }
+    let full_keyboard = area.height >= 25 && area.width >= 80;
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(4),
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Length(3),
+        Constraint::Length(if full_keyboard { 8 } else { 2 }),
+    ])
+    .split(area);
+    draw_next_finger_hint(frame, rows[0], app, theme);
+    draw_target_text(frame, rows[1], app, theme);
+    draw_progress_gauge(frame, rows[2], app, theme);
+    metronome::draw_cadence_metronome(frame, rows[3], app, theme);
+    draw_live_stats(frame, rows[4], app, theme);
+    keyboard_live::draw_live_keyboard(frame, rows[5], app, theme);
 }
 
-fn cursor_line_and_total_lines(target: &[char], cursor: usize, width: usize) -> (u16, u16) {
-    if target.is_empty() || width == 0 {
-        return (0, 1);
-    }
-    let mut line: u16 = 0;
-    let mut col: usize = 0;
-    let mut cursor_line: u16 = 0;
-
-    let mut i = 0;
-    while i < target.len() {
-        if i == cursor {
-            cursor_line = line;
-        }
-        if target[i] == '\n' {
-            line += 1;
-            col = 0;
-            i += 1;
-        } else if target[i] == ' ' {
-            col += 1;
-            if col >= width {
-                line += 1;
-                col = 0;
-            }
-            i += 1;
-        } else {
-            let mut w_end = i;
-            while w_end < target.len() && target[w_end] != ' ' && target[w_end] != '\n' {
-                w_end += 1;
-            }
-            let word_len = w_end - i;
-            if col + word_len > width && col > 0 {
-                line += 1;
-                col = 0;
-            }
-            while i < w_end {
-                if i == cursor {
-                    cursor_line = line;
+/// Wrap the prompt and locate the cursor with the same row ranges used for rendering.
+fn target_rows(target: &[char], width: usize) -> Vec<std::ops::Range<usize>> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut start = 0;
+    while start < target.len() {
+        let mut end = start;
+        let mut col = 0;
+        let mut boundary = None;
+        while end < target.len() {
+            let c = target[end];
+            let char_width = unicode_width::UnicodeWidthChar::width(c)
+                .unwrap_or(1)
+                .max(1);
+            if col + char_width > width && end > start {
+                if let Some(last) = boundary {
+                    end = last;
                 }
-                col += 1;
-                i += 1;
+                break;
+            }
+            end += 1;
+            col += char_width;
+            if c == '\n' {
+                break;
+            }
+            if c == ' ' && target[start..end].iter().any(|&ch| ch != ' ') {
+                boundary = Some(end);
             }
         }
+        rows.push(start..end);
+        start = end;
     }
-    if cursor >= target.len() {
-        cursor_line = line;
+    if rows.is_empty() {
+        rows.push(0..0);
     }
-    (cursor_line, line + 1)
+    rows
+}
+
+#[cfg(test)]
+fn cursor_line_and_total_lines(target: &[char], cursor: usize, width: usize) -> (u16, u16) {
+    let rows = target_rows(target, width);
+    let cursor_row = rows
+        .iter()
+        .position(|r| r.contains(&cursor))
+        .unwrap_or(rows.len() - 1);
+    (cursor_row as u16, rows.len() as u16)
 }
 
 fn draw_next_finger_hint(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
@@ -467,144 +405,104 @@ fn draw_next_finger_hint(frame: &mut Frame, area: Rect, app: &App, theme: &Theme
         },
         None => "Round complete!".to_string(),
     };
-    let para = Paragraph::new(text)
-        .alignment(Alignment::Center)
-        .style(Style::default().fg(theme.accent).add_modifier(Modifier::BOLD));
+    let para = Paragraph::new(text).alignment(Alignment::Center).style(
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
+    );
     frame.render_widget(para, area);
 }
 
 fn draw_target_text(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let (word_start, word_end) = current_word_bounds(&app.target, app.typed.len());
-
-    let ghost_idx = if app.ghost_pacer.is_active() {
-        let elapsed = app.session_start.elapsed().as_secs_f64();
-        Some(app.ghost_pacer.ghost_char_index(elapsed, app.target.len()))
+    let cursor = app.typed.len();
+    let (word_start, word_end) = current_word_bounds(&app.target, cursor);
+    let rust = app.practice_domain == crate::app::PracticeDomain::RustCode;
+    let gutter = if rust && area.width >= 14 { 4 } else { 0 };
+    let title = if app.ghost_pacer.is_active() {
+        format!("Practice text • Pacer {}", app.ghost_pacer.mode.label())
     } else {
-        None
+        "Practice text".into()
     };
-
-    let slice_start = if app.round_length.is_timed_sprint() && app.typed.len() > 50 {
-        let mut s = app.typed.len().saturating_sub(35);
-        while s > 0 && app.target.get(s) != Some(&' ') && app.target.get(s) != Some(&'\n') {
-            s -= 1;
+    let block = theme.block(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width <= gutter || inner.height == 0 {
+        return;
+    }
+    let rows = target_rows(&app.target, (inner.width - gutter) as usize);
+    let cursor_row = rows
+        .iter()
+        .position(|r| r.contains(&cursor))
+        .unwrap_or(rows.len() - 1);
+    let visible = inner.height as usize;
+    let start = cursor_row
+        .saturating_sub(visible / 2)
+        .min(rows.len().saturating_sub(visible));
+    let ghost_idx = app.ghost_pacer.is_active().then(|| app.ghost_position().0);
+    let mut lines = Vec::with_capacity(visible.min(rows.len()));
+    for range in rows.iter().skip(start).take(visible) {
+        let mut spans = Vec::new();
+        if gutter > 0 {
+            spans.push(Span::raw("    "));
         }
-        let start = if app.target.get(s) == Some(&' ') || app.target.get(s) == Some(&'\n') {
-            s + 1
-        } else {
-            s
-        };
-        start.min(app.target.len())
-    } else {
-        0
-    };
-
-    let mut lines: Vec<Line> = Vec::new();
-    let mut current_spans: Vec<Span> = Vec::new();
-
-    for (i, expected) in app.target.iter().enumerate().skip(slice_start) {
-        let in_current_word = i >= word_start && i < word_end;
-        let is_ghost = ghost_idx == Some(i);
-
-        let style = if let Some(typed) = app.typed.get(i) {
-            if typed.is_correct() {
-                if is_ghost {
-                    Style::default()
-                        .fg(theme.correct)
-                        .add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
-                } else {
+        for i in range.clone() {
+            let expected = app.target[i];
+            let mut style = if let Some(typed) = app.typed.get(i) {
+                if typed.automatic {
+                    Style::default().fg(theme.muted)
+                } else if typed.is_correct() {
                     Style::default().fg(theme.correct)
+                } else if typed.at.elapsed() < ERROR_FLASH_DURATION {
+                    Style::default()
+                        .fg(Color::White)
+                        .bg(theme.error_flash_bg)
+                        .add_modifier(Modifier::UNDERLINED)
+                } else {
+                    Style::default()
+                        .fg(theme.error)
+                        .add_modifier(Modifier::UNDERLINED)
                 }
-            } else if typed.at.elapsed() < ERROR_FLASH_DURATION {
-                Style::default()
-                    .fg(Color::White)
-                    .bg(theme.error_flash_bg)
-                    .add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
-            } else {
-                Style::default()
-                    .fg(theme.error)
-                    .add_modifier(Modifier::UNDERLINED)
-            }
-        } else if i == app.typed.len() {
-            if is_ghost {
-                Style::default()
-                    .fg(theme.cursor_fg)
-                    .bg(theme.cursor_bg)
-                    .add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
-            } else {
+            } else if i == cursor {
                 Style::default().fg(theme.cursor_fg).bg(theme.cursor_bg)
+            } else if (word_start..word_end).contains(&i) {
+                Style::default().fg(theme.untyped_current_word)
+            } else {
+                Style::default().fg(theme.untyped)
+            };
+            if ghost_idx == Some(i) {
+                style = style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
             }
-        } else if is_ghost {
-            Style::default()
-                .fg(theme.brand)
-                .bg(theme.cursor_bg)
-                .add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
-        } else if in_current_word {
-            Style::default().fg(theme.untyped_current_word)
-        } else {
-            Style::default().fg(theme.untyped)
-        };
-
-        if *expected == '\n' {
-            if i == app.typed.len() {
-                current_spans.push(Span::styled(" ", style));
-            }
-            lines.push(Line::from(std::mem::take(&mut current_spans)));
-        } else {
-            current_spans.push(Span::styled(expected.to_string(), style));
+            let shown = if expected == '\n' {
+                if i == cursor || app.typed.get(i).is_some_and(|t| !t.is_correct()) {
+                    '↵'
+                } else {
+                    ' '
+                }
+            } else {
+                expected
+            };
+            spans.push(Span::styled(shown.to_string(), style));
         }
+        lines.push(Line::from(spans));
     }
-    lines.push(Line::from(current_spans));
-
-    let is_rust = app.practice_domain == crate::app::PracticeDomain::RustCode;
-    if is_rust {
-        for line in &mut lines {
-            line.spans.insert(0, Span::raw("    "));
-        }
-    }
-
-    let pacer_badge = if app.ghost_pacer.is_active() {
-        format!(" [Pacer: {}]", app.ghost_pacer.mode.label())
+    let text_area = if rows.len() <= visible {
+        Rect::new(
+            inner.x,
+            inner.y + (inner.height - rows.len() as u16) / 2,
+            inner.width,
+            rows.len() as u16,
+        )
     } else {
-        String::new()
+        inner
     };
-    let mode_badge = if app.round_length.is_timed_sprint() {
-        format!(" [{}]", app.round_length.label())
-    } else {
-        String::new()
-    };
-    let title = format!("Type this{mode_badge}{pacer_badge}");
-
-    let gutter_margin: u16 = if is_rust { 4 } else { 0 };
-    let inner_width = area.width.saturating_sub(2 + gutter_margin).max(10) as usize;
-    let inner_height = area.height.saturating_sub(2);
-
-    let visible_target = &app.target[slice_start..];
-    let visible_cursor = app.typed.len().saturating_sub(slice_start);
-    let (cursor_line, total_lines) =
-        cursor_line_and_total_lines(visible_target, visible_cursor, inner_width);
-
-    let scroll_y = if total_lines > inner_height && inner_height > 0 {
-        let half = inner_height / 2;
-        let ideal = cursor_line.saturating_sub(half);
-        let max_scroll = total_lines.saturating_sub(inner_height);
-        ideal.min(max_scroll)
-    } else {
-        0
-    };
-
-    let alignment = match app.practice_domain {
-        crate::app::PracticeDomain::RustCode => Alignment::Left,
-        crate::app::PracticeDomain::NaturalLanguage => Alignment::Center,
-    };
-
-    let mut paragraph = Paragraph::new(lines)
-        .block(theme.block(&title))
-        .alignment(alignment)
-        .wrap(Wrap { trim: false });
-    if scroll_y > 0 {
-        paragraph = paragraph.scroll((scroll_y, 0));
-    }
-    frame.render_widget(paragraph, area);
+    frame.render_widget(
+        Paragraph::new(lines).alignment(if rust {
+            Alignment::Left
+        } else {
+            Alignment::Center
+        }),
+        text_area,
+    );
 }
 
 fn draw_progress_gauge(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
@@ -632,51 +530,35 @@ fn draw_progress_gauge(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) 
     }
 }
 
-#[allow(dead_code)]
-fn draw_wpm_sparkline(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let data: Vec<u64> = app.wpm_samples.iter().copied().collect();
-    let spark = Sparkline::default()
-        .block(theme.block("WPM (live)"))
-        .data(&data)
-        .style(Style::default().fg(theme.accent));
-    frame.render_widget(spark, area);
-}
-
 fn draw_live_stats(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let elapsed = app.session_start.elapsed().as_secs_f64();
-    let typed_chars = app.typed.len();
-    let errors = app.typed.iter().filter(|t| !t.is_correct()).count();
-    let wpm = if elapsed > 0.0 {
-        (typed_chars as f64 / 5.0) / (elapsed / 60.0)
-    } else {
-        0.0
-    };
-
-    let pacer_badge = if app.ghost_pacer.is_active() {
-        let delta = app.ghost_pacer.delta_wpm(wpm);
-        let ghost_idx = app.ghost_pacer.ghost_char_index(elapsed, app.target.len());
-        let delta_c = app.ghost_pacer.delta_chars(typed_chars, ghost_idx);
-        if delta >= 0.0 {
-            format!("   pace: ▲ +{:.1} WPM ({:+} chars)", delta, delta_c)
+    let wpm = app.current_wpm();
+    let attempts = app.latency_engine.logs.len();
+    let errors = app.attempt_errors();
+    let accuracy = (attempts > 0).then(|| (attempts - errors) as f64 / attempts as f64 * 100.0);
+    let pace = if app.ghost_pacer.is_active() {
+        if area.width >= 76 {
+            format!(
+                "  Pace {:+.1} ({:+})",
+                app.ghost_pacer.delta_wpm(wpm),
+                app.ghost_pacer
+                    .delta_chars(app.correct_characters(), app.ghost_position().1)
+            )
         } else {
-            format!("   pace: ▼ -{:.1} WPM ({:+} chars)", delta.abs(), delta_c)
+            format!(" Δ{:+.1}", app.ghost_pacer.delta_wpm(wpm))
         }
     } else {
         String::new()
     };
-
-    let stats_line = format!(
-        "chars: {}/{}   errors: {}   live wpm: {:.1}{pacer_badge}   elapsed: {:.0}s",
-        typed_chars,
-        app.target.len(),
-        errors,
-        wpm,
-        elapsed
+    let line = format!(
+        "{wpm:.1} WPM   Acc {}   Keys {attempts}   Err {errors}{pace}",
+        percent(accuracy)
     );
-    let stats = Paragraph::new(stats_line)
-        .alignment(Alignment::Center)
-        .block(theme.block("Stats"));
-    frame.render_widget(stats, area);
+    frame.render_widget(
+        Paragraph::new(line)
+            .alignment(Alignment::Center)
+            .block(theme.block("Live results")),
+        area,
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -687,8 +569,8 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(4), // Summary header & Filter bar
-            Constraint::Length(3), // Navigation Tabs
+            Constraint::Length(3), // Summary and filters
+            Constraint::Length(1), // Navigation tabs
             Constraint::Min(0),    // Active Tab Content
         ])
         .split(area);
@@ -711,44 +593,71 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
 
 fn draw_dashboard_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let sum = app.filtered_summary();
-    let line1 = format!(
-        "Sessions: {} • Avg: {:.1} WPM • Peak: {:.1} WPM • Acc: {:.1}% • Strokes: {} ({} errs) • Streak (\u{2265}90%): {}",
-        sum.count, sum.avg_wpm, sum.peak_wpm, sum.avg_accuracy, sum.total_keystrokes, sum.total_errors, sum.streak_90
-    );
-    let line2 = format!(
-        "Filters [f]: Time: {} [t]  |  Level: {} [l]  |  Mode: {} [m]   (Showing {} of {} sessions)",
-        app.time_filter.label(),
-        app.level_filter.label(),
-        app.mode_filter.label(),
-        sum.count,
-        sum.total_count
-    );
-
-    let text = vec![
-        Line::from(Span::styled(line1, Style::default().fg(Color::White))),
-        Line::from(Span::styled(line2, Style::default().fg(theme.accent))),
+    let layout = app
+        .layout_filter
+        .map(|layout| format!("{layout:?}"))
+        .unwrap_or_else(|| "All".into());
+    let time = app.time_filter.label();
+    let level = app.level_filter.label();
+    let mode = match app.mode_filter {
+        crate::app::ModeFilter::BigramLadder => "Bigram",
+        crate::app::ModeFilter::CodeSyntax => "Syntax",
+        crate::app::ModeFilter::RustCode => "Rust",
+        other => other.label(),
+    };
+    let lines = vec![
+        Line::styled(
+            format!(
+                "Rounds {}/{}   Avg {:.1}   Peak {:.1} WPM   Acc {}",
+                sum.count,
+                sum.total_count,
+                sum.avg_wpm,
+                sum.peak_wpm,
+                percent(sum.avg_accuracy)
+            ),
+            Style::default().fg(theme.title),
+        ),
+        Line::styled(
+            format!(
+                "Keys {}   Errors {}   ≥90% streak {}{}",
+                sum.total_keystrokes,
+                sum.total_errors,
+                sum.streak_90,
+                if sum.legacy_count > 0 {
+                    format!("  Legacy {}", sum.legacy_count)
+                } else {
+                    String::new()
+                }
+            ),
+            Style::default().fg(theme.untyped_current_word),
+        ),
+        Line::styled(
+            format!("[t] {}  [l] {}  [m] {}  [k] {}", time, level, mode, layout),
+            Style::default().fg(theme.accent),
+        ),
     ];
-
-    let para = Paragraph::new(text)
-        .alignment(Alignment::Center)
-        .block(theme.block("Yubi — Progress Dashboard"));
-    frame.render_widget(para, area);
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_dashboard_tabs(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let titles: Vec<Line> = DashboardTab::ALL
         .iter()
-        .map(|t| Line::from(t.label()))
+        .map(|t| {
+            Line::from(match t {
+                DashboardTab::Trends => "1 Trends",
+                DashboardTab::KeyboardHeatmap => "2 Keys",
+                DashboardTab::FingerLoad => "3 Fingers",
+                DashboardTab::LevelComparison => "4 Levels",
+                DashboardTab::SessionHistory => "5 History",
+            })
+        })
         .collect();
     let idx = app.dashboard_tab.index();
-    let tabs = Tabs::new(titles)
-        .block(theme.block("Navigation (1-5 direct or Tab / Shift+Tab to switch)"))
-        .select(idx)
-        .highlight_style(
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        );
+    let tabs = Tabs::new(titles).select(idx).highlight_style(
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
+    );
     frame.render_widget(tabs, area);
 }
 
@@ -794,7 +703,7 @@ mod tests {
 
     #[test]
     fn test_natural_language_paragraph_is_rendered() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.practice_domain = crate::app::PracticeDomain::NaturalLanguage;
         app.round_length = crate::app::RoundLength::Words30;
         let paragraph = "Brave frogs bravely gathered fresh berries near the river.";
@@ -813,21 +722,35 @@ mod tests {
 
     #[test]
     fn test_rust_drill_final_line_is_rendered() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.practice_domain = crate::app::PracticeDomain::RustCode;
         app.round_length = crate::app::RoundLength::Words15;
-        app.target = "fn main() {\n    let alpha = 1;\n    let omega = 2;\n}".chars().collect();
+        app.target = "fn main() {\n    let alpha = 1;\n    let omega = 2;\n}"
+            .chars()
+            .collect();
 
         let rendered = render_target_to_string(&app, 80, 8);
-        assert!(rendered.contains("fn main() {"), "Missing first Rust line:\n{rendered}");
-        assert!(rendered.contains("let alpha = 1;"), "Missing middle Rust line:\n{rendered}");
-        assert!(rendered.contains("let omega = 2;"), "Missing third Rust line:\n{rendered}");
-        assert!(rendered.contains("    }"), "Missing final closing brace line:\n{rendered}");
+        assert!(
+            rendered.contains("fn main() {"),
+            "Missing first Rust line:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("let alpha = 1;"),
+            "Missing middle Rust line:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("let omega = 2;"),
+            "Missing third Rust line:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("    }"),
+            "Missing final closing brace line:\n{rendered}"
+        );
     }
 
     #[test]
     fn test_timed_sprint_paragraph_stays_visible_after_slice_advance() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.practice_domain = crate::app::PracticeDomain::NaturalLanguage;
         app.round_length = crate::app::RoundLength::Sprint15;
         let text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen";
@@ -837,6 +760,7 @@ mod tests {
                 expected: c,
                 actual: c,
                 at: std::time::Instant::now(),
+                automatic: false,
             });
         }
 
@@ -845,5 +769,103 @@ mod tests {
             rendered.contains("sixteen"),
             "Upcoming text in timed sprint should remain visible:\n{rendered}"
         );
+    }
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::*;
+    use crate::{
+        app::{PracticeDomain, RoundLength},
+        engine::pacer::PacerMode,
+    };
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn render(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer
+            .content()
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn all_screens_render_at_supported_sizes() {
+        let mut app = App::new_test();
+        app.set_pacer_mode(PacerMode::Target(120));
+        app.mode = Mode::Setup;
+        for (width, height) in [(60, 20), (80, 24), (100, 35), (160, 45)] {
+            let screen = render(&mut app, width, height);
+            assert!(
+                screen.contains("120 WPM"),
+                "pacer clipped at {width}x{height}\n{screen}"
+            );
+        }
+        app.practice_domain = PracticeDomain::RustCode;
+        app.round_length = RoundLength::Words10;
+        app.start_new_round();
+        let screen = render(&mut app, 80, 24);
+        assert!(
+            screen.contains("KEY:"),
+            "compact keyboard missing\n{screen}"
+        );
+        let large = render(&mut app, 100, 35);
+        assert!(
+            large.contains("Keyboard Biofeedback"),
+            "full keyboard missing\n{large}"
+        );
+        app.target = "abcde".chars().collect();
+        for ch in "axcde".chars() {
+            app.handle_char_input(ch);
+        }
+        for (width, height) in [(60, 20), (80, 24), (100, 35), (160, 45)] {
+            app.mode = Mode::Debrief;
+            let screen = render(&mut app, width, height);
+            assert!(
+                screen.contains("Accuracy 80.0%"),
+                "debrief score clipped at {width}x{height}\n{screen}"
+            );
+            app.mode = Mode::Dashboard;
+            for (tab, label) in [
+                (DashboardTab::Trends, "Progress trends"),
+                (DashboardTab::KeyboardHeatmap, "Key inspector"),
+                (DashboardTab::FingerLoad, "Right Pinky"),
+                (DashboardTab::LevelComparison, "Code Syntax"),
+                (DashboardTab::SessionHistory, "Selected round"),
+            ] {
+                app.dashboard_tab = tab;
+                let screen = render(&mut app, width, height);
+                assert!(
+                    screen.contains(label),
+                    "{tab:?} clipped {label} at {width}x{height}\n{screen}"
+                );
+                if tab == DashboardTab::SessionHistory {
+                    assert!(
+                        screen.contains("Raw"),
+                        "history details clipped at {width}x{height}\n{screen}"
+                    );
+                }
+                if tab == DashboardTab::KeyboardHeatmap {
+                    assert!(
+                        screen.contains("Errors"),
+                        "key inspector clipped at {width}x{height}\n{screen}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resize_message_and_long_tokens() {
+        let mut app = App::new_test();
+        assert!(render(&mut app, 40, 10).contains("Resize"));
+        let text = "a".repeat(300).chars().collect::<Vec<_>>();
+        let ranges = target_rows(&text, 20);
+        assert_eq!(ranges.len(), 15);
+        assert!(ranges.iter().all(|r| r.len() == 20));
     }
 }

@@ -6,14 +6,8 @@
 //! letters-per-finger, so treat "loaded" as "noticeably weighted toward",
 //! not "only contains".
 //!
-//! Note: `LeftThumb` never actually receives keystrokes in this engine -
-//! the space bar is attributed entirely to `RightThumb` (see the comment
-//! on `TypingEngine`'s keymap). Its paragraph entry below is still provided
-//! for completeness/future use, but in practice `LeftThumb` accuracy will
-//! always read 100% since it has zero recorded keystrokes.
-
 use crate::app::Level;
-use crate::finger::Finger;
+use crate::finger::{Finger, TypingEngine};
 use rand::seq::SliceRandom;
 
 const PARAGRAPHS: &[(Finger, &str)] = &[
@@ -148,7 +142,13 @@ pub fn shape_for_level(text: &str, level: Level, word_count: usize) -> Vec<char>
         Level::Beginner => {
             let cleaned: String = text
                 .chars()
-                .map(|c| if c.is_alphabetic() || c.is_whitespace() { c } else { ' ' })
+                .map(|c| {
+                    if c.is_alphabetic() || c.is_whitespace() {
+                        c
+                    } else {
+                        ' '
+                    }
+                })
                 .collect();
             let words: Vec<&str> = cleaned.split_whitespace().take(word_count).collect();
             words.join(" ").to_lowercase().chars().collect()
@@ -180,16 +180,34 @@ pub fn shape_for_level(text: &str, level: Level, word_count: usize) -> Vec<char>
 /// Picks a random paragraph tagged for `finger` and shapes it for `level`,
 /// chaining multiple candidate passages if needed until the requested
 /// `word_count` (up to 60 words or more) is met.
+#[cfg(test)]
 pub fn pick_for_finger(finger: Finger, level: Level, word_count: usize) -> Vec<char> {
+    pick_for_layout(finger, &TypingEngine::new(), level, word_count)
+}
+
+pub fn pick_for_layout(
+    finger: Finger,
+    engine: &TypingEngine,
+    level: Level,
+    word_count: usize,
+) -> Vec<char> {
     let mut rng = rand::thread_rng();
-    let mut candidates: Vec<&str> = PARAGRAPHS
+    let mut ranked: Vec<_> = PARAGRAPHS
         .iter()
-        .filter(|(f, _)| *f == finger)
-        .map(|(_, text)| *text)
+        .map(|(_, text)| {
+            let mut previous = None;
+            let mut count = 0;
+            for ch in text.chars() {
+                if engine.finger_for_context(ch, previous) == Some(finger) {
+                    count += 1;
+                }
+                previous = Some(ch);
+            }
+            (*text, count as f64 / text.chars().count() as f64)
+        })
         .collect();
-    if candidates.is_empty() {
-        candidates.push("the quick brown fox jumps over the lazy dog");
-    }
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut candidates: Vec<_> = ranked.iter().take(4).map(|(text, _)| *text).collect();
     candidates.shuffle(&mut rng);
 
     let mut combined = String::new();
@@ -260,7 +278,10 @@ mod tests {
             let s: String = res.into_iter().collect();
             let words: Vec<&str> = s.split_whitespace().collect();
             assert_eq!(words.len(), 60, "Finger {finger} did not yield 60 words");
-            assert!(s.ends_with('.'), "Finger {finger} text should end with period");
+            assert!(
+                s.ends_with('.'),
+                "Finger {finger} text should end with period"
+            );
         }
     }
 
@@ -270,7 +291,12 @@ mod tests {
             let res = pick_random(Level::Advanced, count);
             let s: String = res.into_iter().collect();
             let words: Vec<&str> = s.split_whitespace().collect();
-            assert_eq!(words.len(), count, "Expected {count} words, got {}", words.len());
+            assert_eq!(
+                words.len(),
+                count,
+                "Expected {count} words, got {}",
+                words.len()
+            );
             assert!(s.ends_with('.') || s.ends_with('!') || s.ends_with('?'));
         }
     }

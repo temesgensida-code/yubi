@@ -23,64 +23,199 @@ pub const DEFAULT_AWKWARD_BIGRAMS: &[(char, char)] = &[
 
 /// Curated dictionary of words containing common English bigrams.
 pub const BIGRAM_WORD_BANK: &[(&str, &[&str])] = &[
-    ("qu", &["quick", "queen", "quiet", "quite", "quote", "equal", "liquid", "require", "acquire", "square", "squad", "quench"]),
-    ("pr", &["practice", "prepare", "program", "prompt", "proper", "protect", "provide", "problem", "project", "primary", "private"]),
-    ("sw", &["swift", "switch", "sweet", "swing", "sweep", "sword", "swarm", "swim", "swear", "swallow", "swiftly"]),
-    ("br", &["brave", "bridge", "bright", "broad", "break", "branch", "breeze", "brother", "brown", "bring", "brief"]),
-    ("tr", &["train", "trail", "track", "trace", "travel", "trust", "truth", "trend", "trigger", "transform", "transmit"]),
-    ("st", &["start", "state", "step", "still", "stop", "store", "strong", "stream", "structure", "standard", "status"]),
-    ("cr", &["create", "craft", "crisp", "cross", "crown", "credit", "critical", "crypto", "crash", "crowd"]),
-    ("gr", &["great", "grace", "grand", "grasp", "green", "ground", "growth", "group", "graphic", "grid"]),
-    ("fl", &["flash", "flame", "flow", "floor", "fleet", "flight", "fluid", "flexible", "floating", "flavor"]),
-    ("pl", &["plan", "plane", "plate", "play", "plus", "platform", "plugin", "pleasant", "plenty", "plasma"]),
-    ("th", &["think", "thing", "thread", "three", "through", "theory", "theme", "thorough", "thermal", "throttle"]),
-    ("ch", &["check", "chain", "chance", "change", "chart", "choice", "chunk", "channel", "charge", "character"]),
-    ("sh", &["sharp", "shift", "share", "shell", "shine", "shock", "short", "shadow", "shield", "showcase"]),
-    ("wh", &["where", "which", "while", "white", "whole", "whisper", "wheel", "whether", "whenever", "whistle"]),
-    ("ph", &["phase", "phone", "photo", "phrase", "physics", "phantom", "physical", "sphere", "graph", "glyph"]),
+    (
+        "qu",
+        &[
+            "quick", "queen", "quiet", "quite", "quote", "equal", "liquid", "require", "acquire",
+            "square", "squad", "quench",
+        ],
+    ),
+    (
+        "pr",
+        &[
+            "practice", "prepare", "program", "prompt", "proper", "protect", "provide", "problem",
+            "project", "primary", "private",
+        ],
+    ),
+    (
+        "sw",
+        &[
+            "swift", "switch", "sweet", "swing", "sweep", "sword", "swarm", "swim", "swear",
+            "swallow", "swiftly",
+        ],
+    ),
+    (
+        "br",
+        &[
+            "brave", "bridge", "bright", "broad", "break", "branch", "breeze", "brother", "brown",
+            "bring", "brief",
+        ],
+    ),
+    (
+        "tr",
+        &[
+            "train",
+            "trail",
+            "track",
+            "trace",
+            "travel",
+            "trust",
+            "truth",
+            "trend",
+            "trigger",
+            "transform",
+            "transmit",
+        ],
+    ),
+    (
+        "st",
+        &[
+            "start",
+            "state",
+            "step",
+            "still",
+            "stop",
+            "store",
+            "strong",
+            "stream",
+            "structure",
+            "standard",
+            "status",
+        ],
+    ),
+    (
+        "cr",
+        &[
+            "create", "craft", "crisp", "cross", "crown", "credit", "critical", "crypto", "crash",
+            "crowd",
+        ],
+    ),
+    (
+        "gr",
+        &[
+            "great", "grace", "grand", "grasp", "green", "ground", "growth", "group", "graphic",
+            "grid",
+        ],
+    ),
+    (
+        "fl",
+        &[
+            "flash", "flame", "flow", "floor", "fleet", "flight", "fluid", "flexible", "floating",
+            "flavor",
+        ],
+    ),
+    (
+        "pl",
+        &[
+            "plan", "plane", "plate", "play", "plus", "platform", "plugin", "pleasant", "plenty",
+            "plasma",
+        ],
+    ),
+    (
+        "th",
+        &[
+            "think", "thing", "thread", "three", "through", "theory", "theme", "thorough",
+            "thermal", "throttle",
+        ],
+    ),
+    (
+        "ch",
+        &[
+            "check",
+            "chain",
+            "chance",
+            "change",
+            "chart",
+            "choice",
+            "chunk",
+            "channel",
+            "charge",
+            "character",
+        ],
+    ),
+    (
+        "sh",
+        &[
+            "sharp", "shift", "share", "shell", "shine", "shock", "short", "shadow", "shield",
+            "showcase",
+        ],
+    ),
+    (
+        "wh",
+        &[
+            "where", "which", "while", "white", "whole", "whisper", "wheel", "whether", "whenever",
+            "whistle",
+        ],
+    ),
+    (
+        "ph",
+        &[
+            "phase", "phone", "photo", "phrase", "physics", "phantom", "physical", "sphere",
+            "graph", "glyph",
+        ],
+    ),
 ];
 
 /// Curated context sentences for popular bigrams.
 pub const BIGRAM_SENTENCES: &[(&str, &[&str])] = &[
-    ("qu", &[
-        "The quick queen required quiet squares for equal liquid tests.",
-        "A quaint squirrel quietly requested quick answers from the squad.",
-        "Frequent questions require quite unique and quiet inquiries.",
-    ]),
-    ("pr", &[
-        "Proper programming practices provide prompt and precise progress.",
-        "Primary projects produce practical solutions for protected systems.",
-        "Private procedures prevent problems and promote professional pride.",
-    ]),
-    ("sw", &[
-        "Swift software switches safely between sweet and swift sweeps.",
-        "The swift swimmer swallowed sweet sips as the swings swayed.",
-        "Smart switches swiftly sweep signals without awkward delays.",
-    ]),
-    ("br", &[
-        "Brave brothers build broad bridges across the bright brook.",
-        "A brief breeze brought bright branches into the broad brook.",
-        "Bring brave brethren to break through the brittle bronze barrier.",
-    ]),
-    ("tr", &[
-        "Train drivers track true trends through trusted transport trails.",
-        "Tremendous trust transforms troubled trails into true triumphs.",
-        "Tracking transport traffic triggers true trends across terminals.",
-    ]),
-    ("st", &[
-        "Start storing standard structures to strengthen stable systems.",
-        "Steady steps steer standard streaming strategies without stress.",
-        "Static structures stand strong against steady stream stresses.",
-    ]),
+    (
+        "qu",
+        &[
+            "The quick queen required quiet squares for equal liquid tests.",
+            "A quaint squirrel quietly requested quick answers from the squad.",
+            "Frequent questions require quite unique and quiet inquiries.",
+        ],
+    ),
+    (
+        "pr",
+        &[
+            "Proper programming practices provide prompt and precise progress.",
+            "Primary projects produce practical solutions for protected systems.",
+            "Private procedures prevent problems and promote professional pride.",
+        ],
+    ),
+    (
+        "sw",
+        &[
+            "Swift software switches safely between sweet and swift sweeps.",
+            "The swift swimmer swallowed sweet sips as the swings swayed.",
+            "Smart switches swiftly sweep signals without awkward delays.",
+        ],
+    ),
+    (
+        "br",
+        &[
+            "Brave brothers build broad bridges across the bright brook.",
+            "A brief breeze brought bright branches into the broad brook.",
+            "Bring brave brethren to break through the brittle bronze barrier.",
+        ],
+    ),
+    (
+        "tr",
+        &[
+            "Train drivers track true trends through trusted transport trails.",
+            "Tremendous trust transforms troubled trails into true triumphs.",
+            "Tracking transport traffic triggers true trends across terminals.",
+        ],
+    ),
+    (
+        "st",
+        &[
+            "Start storing standard structures to strengthen stable systems.",
+            "Steady steps steer standard streaming strategies without stress.",
+            "Static structures stand strong against steady stream stresses.",
+        ],
+    ),
 ];
 
 /// Selects the target bigram from the user's recorded slowest transitions,
 /// or falls back to an awkward default.
 pub fn select_target_bigram(slowest: &[((char, char), f64)]) -> (char, char) {
-    if let Some(&((c1, c2), _)) = slowest.first() {
-        if c1.is_alphanumeric() && c2.is_alphanumeric() {
-            return (c1.to_ascii_lowercase(), c2.to_ascii_lowercase());
-        }
+    if let Some(&((c1, c2), _)) = slowest
+        .iter()
+        .find(|((a, b), _)| a.is_ascii_alphanumeric() && b.is_ascii_alphanumeric())
+    {
+        return (c1.to_ascii_lowercase(), c2.to_ascii_lowercase());
     }
     DEFAULT_AWKWARD_BIGRAMS[0]
 }
@@ -210,7 +345,11 @@ mod tests {
 
     #[test]
     fn test_tier1_isolation_drill_length() {
-        let drill = generate_bigram_drill(&[(('q', 'u'), 300.0)], Level::Beginner, RoundLength::Words10);
+        let drill = generate_bigram_drill(
+            &[(('q', 'u'), 300.0)],
+            Level::Beginner,
+            RoundLength::Words10,
+        );
         let text: String = drill.into_iter().collect();
         let words: Vec<&str> = text.split_whitespace().collect();
         assert_eq!(words.len(), 10);
@@ -219,7 +358,11 @@ mod tests {
 
     #[test]
     fn test_tier2_words_drill() {
-        let drill = generate_bigram_drill(&[(('q', 'u'), 300.0)], Level::Intermediate, RoundLength::Burst5);
+        let drill = generate_bigram_drill(
+            &[(('q', 'u'), 300.0)],
+            Level::Intermediate,
+            RoundLength::Burst5,
+        );
         let text: String = drill.into_iter().collect();
         let words: Vec<&str> = text.split_whitespace().collect();
         assert_eq!(words.len(), 5);
@@ -230,7 +373,11 @@ mod tests {
 
     #[test]
     fn test_tier3_sentences_drill() {
-        let drill = generate_bigram_drill(&[(('s', 'w'), 300.0)], Level::Advanced, RoundLength::Words15);
+        let drill = generate_bigram_drill(
+            &[(('s', 'w'), 300.0)],
+            Level::Advanced,
+            RoundLength::Words15,
+        );
         let text: String = drill.into_iter().collect();
         assert!(text.contains("Swift") || text.contains("swift"));
     }

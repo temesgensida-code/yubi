@@ -363,7 +363,8 @@ mod tests {
     #[test]
     fn test_generate_rust_drill_generous_length() {
         for length in RoundLength::ALL.iter() {
-            let drill = generate_rust_drill(RustTopic::OwnershipLifetimes, Level::Intermediate, *length);
+            let drill =
+                generate_rust_drill(RustTopic::OwnershipLifetimes, Level::Intermediate, *length);
             let text: String = drill.iter().collect();
             let count = text.split_whitespace().count();
             // Count must be at least target_words, never cut short
@@ -381,6 +382,11 @@ mod tests {
     fn test_all_topic_selection_contains_diverse_syntax() {
         let drill = generate_rust_drill(RustTopic::All, Level::Advanced, RoundLength::Words50);
         let text: String = drill.into_iter().collect();
-        assert!(text.contains("fn") || text.contains("let") || text.contains("pub") || text.contains("impl"));
+        assert!(
+            text.contains("fn")
+                || text.contains("let")
+                || text.contains("pub")
+                || text.contains("impl")
+        );
     }
 }

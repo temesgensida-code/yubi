@@ -3,15 +3,16 @@
 //! Provides monotonic keystroke latency tracking, rolling cadence consistency (CV),
 //! biomechanical transition classification, and bigram hesitation matrix tracking.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
-use serde::{Deserialize, Serialize};
 
-use crate::finger::{Finger, TypingEngine};
+use crate::finger::Finger;
+#[cfg(test)]
+use crate::finger::TypingEngine;
 
 /// Biomechanical classification of a two-key transition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TransitionClass {
     /// Alternating hands (e.g. Left -> Right). Typically lowest latency.
     AlternatingHands,
@@ -23,21 +24,59 @@ pub enum TransitionClass {
     WeakFinger,
 }
 
-/// Classifies a two-character transition into a biomechanical transition class.
-#[allow(dead_code)]
-pub fn classify_transition(c1: char, c2: char, engine: &TypingEngine) -> TransitionClass {
-    let f1 = engine.finger_for(c1);
-    let f2 = engine.finger_for(c2);
-    match (f1, f2) {
-        (Some(a), Some(b)) if a.is_left_hand() != b.is_left_hand() => TransitionClass::AlternatingHands,
-        (Some(a), Some(b)) if a == b => TransitionClass::SameFingerLeap,
-        (Some(a), Some(b))
-            if matches!(a, Finger::LeftPinky | Finger::RightPinky | Finger::LeftRing | Finger::RightRing)
-                || matches!(b, Finger::LeftPinky | Finger::RightPinky | Finger::LeftRing | Finger::RightRing) =>
-        {
-            TransitionClass::WeakFinger
+impl TransitionClass {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AlternatingHands => "Alternating",
+            Self::SameHandRoll => "Same hand",
+            Self::SameFingerLeap => "Same finger",
+            Self::WeakFinger => "Weak finger",
         }
-        _ => TransitionClass::SameHandRoll,
+    }
+}
+
+fn classify_fingers(a: Finger, b: Finger) -> TransitionClass {
+    if a.is_left_hand() != b.is_left_hand() {
+        TransitionClass::AlternatingHands
+    } else if a == b {
+        TransitionClass::SameFingerLeap
+    } else if [a, b].iter().any(|f| {
+        matches!(
+            f,
+            Finger::LeftPinky | Finger::RightPinky | Finger::LeftRing | Finger::RightRing
+        )
+    }) {
+        TransitionClass::WeakFinger
+    } else {
+        TransitionClass::SameHandRoll
+    }
+}
+
+#[cfg(test)]
+fn classify_transition(c1: char, c2: char, engine: &TypingEngine) -> TransitionClass {
+    classify_fingers(
+        engine.finger_for(c1).unwrap(),
+        engine.finger_for(c2).unwrap(),
+    )
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TimingStat {
+    pub count: u64,
+    pub total_ms: u64,
+}
+
+impl TimingStat {
+    pub fn record(&mut self, ms: u64) {
+        self.count += 1;
+        self.total_ms += ms;
+    }
+    pub fn merge(&mut self, other: &Self) {
+        self.count += other.count;
+        self.total_ms += other.total_ms;
+    }
+    pub fn average(&self) -> Option<f64> {
+        (self.count > 0).then(|| self.total_ms as f64 / self.count as f64)
     }
 }
 
@@ -50,7 +89,6 @@ pub struct BigramStat {
 }
 
 impl BigramStat {
-    #[allow(dead_code)]
     pub fn avg_latency_ms(&self) -> f64 {
         if self.total_occurrences == 0 {
             0.0
@@ -108,12 +146,15 @@ impl CadenceTracker {
             return 0.0;
         }
         let mean = self.mean_iki();
-        let variance = self.window.iter()
+        let variance = self
+            .window
+            .iter()
             .map(|&x| {
                 let diff = x as f64 - mean;
                 diff * diff
             })
-            .sum::<f64>() / self.window.len() as f64;
+            .sum::<f64>()
+            / self.window.len() as f64;
         variance.sqrt()
     }
 
@@ -126,14 +167,14 @@ impl CadenceTracker {
         }
     }
 
-    pub fn consistency_pct(&self) -> f64 {
+    pub fn consistency_pct(&self) -> Option<f64> {
         if self.window.len() < 3 {
-            return 100.0;
+            return None;
         }
         let cv = self.coefficient_of_variation();
         let penalty = (cv * 1.25).min(1.0);
         let score = 100.0 * (1.0 - penalty);
-        score.clamp(0.0, 100.0)
+        Some(score.clamp(0.0, 100.0))
     }
 }
 
@@ -144,6 +185,8 @@ pub struct KeystrokeLog {
     pub actual: char,
     pub timestamp_ms: u64,
     pub iki_ms: u64,
+    pub finger: Option<Finger>,
+    pub transition: Option<TransitionClass>,
 }
 
 /// Complete keystroke latency and bigram hesitation engine.
@@ -154,6 +197,7 @@ pub struct LatencyEngine {
     pub cadence: CadenceTracker,
     pub bigram_latencies: HashMap<(char, char), BigramStat>,
     pub logs: Vec<KeystrokeLog>,
+    pub errors: usize,
 }
 
 impl Default for LatencyEngine {
@@ -170,88 +214,113 @@ impl LatencyEngine {
             cadence: CadenceTracker::default(),
             bigram_latencies: HashMap::new(),
             logs: Vec::new(),
+            errors: 0,
         }
     }
 
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self, now: Instant) {
         self.last_keystroke_at = None;
-        self.session_start = Instant::now();
+        self.session_start = now;
         self.cadence.reset();
         self.logs.clear();
+        self.logs.shrink_to(4096);
+        self.errors = 0;
+        self.bigram_latencies.clear();
     }
 
-    #[allow(dead_code)]
-    pub fn reset_all(&mut self) {
-        self.reset();
-        self.bigram_latencies.clear();
+    pub fn break_transition(&mut self) {
+        self.last_keystroke_at = None;
     }
 
     pub fn record_keystroke(
         &mut self,
         expected: char,
         actual: char,
-        prev_char: Option<char>,
-    ) -> u64 {
-        let now = Instant::now();
-        let iki_ms = match self.last_keystroke_at {
-            Some(prev) => prev.elapsed().as_millis() as u64,
-            None => 0,
-        };
-        self.last_keystroke_at = Some(now);
-
-        let elapsed_from_start = now.duration_since(self.session_start).as_millis() as u64;
-
+        finger: Option<Finger>,
+        now: Instant,
+    ) {
+        let interval = self
+            .last_keystroke_at
+            .map(|previous| now.saturating_duration_since(previous));
+        let iki_ms = interval.map_or(0, |dt| (dt.as_millis() as u64).max(1));
+        let previous = self.last_keystroke_at.and(self.logs.last());
+        let transition = previous
+            .filter(|log| log.actual == log.expected && actual == expected)
+            .and_then(|log| log.finger.zip(finger))
+            .map(|(a, b)| classify_fingers(a, b));
         if iki_ms > 0 {
             self.cadence.record_iki(iki_ms);
+            if let Some(prev) = previous.filter(|log| log.expected == log.actual) {
+                let stat = self
+                    .bigram_latencies
+                    .entry((prev.expected, expected))
+                    .or_default();
+                stat.total_occurrences += 1;
+                stat.total_latency_ms += iki_ms;
+                if expected != actual {
+                    stat.error_count += 1;
+                }
+            }
         }
-
+        self.last_keystroke_at = Some(now);
+        if expected != actual {
+            self.errors += 1;
+        }
         self.logs.push(KeystrokeLog {
             expected,
             actual,
-            timestamp_ms: elapsed_from_start,
+            finger,
+            transition,
+            timestamp_ms: now
+                .saturating_duration_since(self.session_start)
+                .as_millis() as u64,
             iki_ms,
         });
-
-        if let Some(prev) = prev_char {
-            let stat = self.bigram_latencies.entry((prev, expected)).or_default();
-            stat.total_occurrences += 1;
-            stat.total_latency_ms += iki_ms;
-            if expected != actual {
-                stat.error_count += 1;
-            }
-        }
-
-        iki_ms
     }
 
     /// Returns the top slowest bigrams (minimum 2 occurrences) sorted descending by average latency.
     #[allow(dead_code)]
     pub fn slowest_bigrams(&self, limit: usize) -> Vec<((char, char), f64)> {
-        let mut list: Vec<_> = self
-            .bigram_latencies
-            .iter()
-            .filter(|(_, stat)| stat.total_occurrences >= 2)
-            .map(|(bigram, stat)| (*bigram, stat.avg_latency_ms()))
-            .collect();
-        list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        list.truncate(limit);
-        list
+        rank_bigrams(&self.bigram_latencies, limit)
     }
 
     /// Average IKI across recorded keystrokes with non-zero latency.
-    pub fn avg_iki_ms(&self) -> f64 {
-        let non_zero: Vec<u64> = self.logs.iter().map(|l| l.iki_ms).filter(|&ms| ms > 0).collect();
-        if non_zero.is_empty() {
-            return 0.0;
+    pub fn avg_iki_ms(&self) -> Option<f64> {
+        let mut stat = TimingStat::default();
+        for log in &self.logs {
+            if log.iki_ms > 0 {
+                stat.record(log.iki_ms);
+            }
         }
-        let sum: u64 = non_zero.iter().sum();
-        sum as f64 / non_zero.len() as f64
+        stat.average()
+    }
+
+    pub fn round_consistency_pct(&self) -> Option<f64> {
+        let mut count = 0.0;
+        let mut mean = 0.0;
+        let mut sum_squares = 0.0;
+        for ms in self.logs.iter().map(|log| log.iki_ms).filter(|&ms| ms > 0) {
+            count += 1.0;
+            let delta = ms as f64 - mean;
+            mean += delta / count;
+            sum_squares += delta * (ms as f64 - mean);
+        }
+        if count < 3.0 || mean <= 0.0 {
+            return None;
+        }
+        let cv = (sum_squares / count).max(0.0).sqrt() / mean;
+        Some((100.0 * (1.0 - (cv * 1.25).min(1.0))).clamp(0.0, 100.0))
     }
 
     /// Median IKI across recorded keystrokes with non-zero latency.
     #[allow(dead_code)]
     pub fn median_iki(&self) -> f64 {
-        let mut ikis: Vec<u64> = self.logs.iter().map(|l| l.iki_ms).filter(|&ms| ms > 0).collect();
+        let mut ikis: Vec<u64> = self
+            .logs
+            .iter()
+            .map(|l| l.iki_ms)
+            .filter(|&ms| ms > 0)
+            .collect();
         if ikis.is_empty() {
             return 0.0;
         }
@@ -263,6 +332,19 @@ impl LatencyEngine {
             ikis[mid] as f64
         }
     }
+}
+
+pub type RankedBigrams = Vec<((char, char), f64)>;
+
+pub fn rank_bigrams(stats: &HashMap<(char, char), BigramStat>, limit: usize) -> RankedBigrams {
+    let mut list: Vec<_> = stats
+        .iter()
+        .filter(|(_, stat)| stat.total_occurrences >= 2)
+        .map(|(bigram, stat)| (*bigram, stat.avg_latency_ms()))
+        .collect();
+    list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    list.truncate(limit);
+    list
 }
 
 #[cfg(test)]
@@ -277,7 +359,7 @@ mod tests {
         }
         assert!((tracker.mean_iki() - 100.0).abs() < 1e-6);
         assert!((tracker.std_dev() - 0.0).abs() < 1e-6);
-        assert!((tracker.consistency_pct() - 100.0).abs() < 1e-6);
+        assert!((tracker.consistency_pct().unwrap() - 100.0).abs() < 1e-6);
     }
 
     #[test]
@@ -286,17 +368,17 @@ mod tests {
         for i in 0..10 {
             tracker.record_iki(if i % 2 == 0 { 50 } else { 400 });
         }
-        assert!(tracker.consistency_pct() < 70.0);
+        assert!(tracker.consistency_pct().unwrap() < 70.0);
     }
 
     #[test]
     fn test_latency_engine_records_bigrams() {
         let mut engine = LatencyEngine::new();
-        engine.record_keystroke('t', 't', None);
-        engine.record_keystroke('h', 'h', Some('t'));
-        engine.record_keystroke('e', 'e', Some('h'));
-        engine.record_keystroke('t', 't', Some('e'));
-        engine.record_keystroke('h', 'h', Some('t'));
+        engine.record_keystroke('t', 't', None, Instant::now());
+        engine.record_keystroke('h', 'h', None, Instant::now());
+        engine.record_keystroke('e', 'e', None, Instant::now());
+        engine.record_keystroke('t', 't', None, Instant::now());
+        engine.record_keystroke('h', 'h', None, Instant::now());
 
         assert_eq!(engine.logs.len(), 5);
         let slowest = engine.slowest_bigrams(5);
@@ -332,12 +414,40 @@ mod tests {
     #[test]
     fn test_median_and_avg_iki() {
         let mut engine = LatencyEngine::new();
-        engine.logs.push(KeystrokeLog { expected: 'a', actual: 'a', timestamp_ms: 0, iki_ms: 0 });
-        engine.logs.push(KeystrokeLog { expected: 'b', actual: 'b', timestamp_ms: 100, iki_ms: 100 });
-        engine.logs.push(KeystrokeLog { expected: 'c', actual: 'c', timestamp_ms: 300, iki_ms: 200 });
-        engine.logs.push(KeystrokeLog { expected: 'd', actual: 'd', timestamp_ms: 600, iki_ms: 300 });
+        engine.logs.push(KeystrokeLog {
+            expected: 'a',
+            actual: 'a',
+            timestamp_ms: 0,
+            iki_ms: 0,
+            finger: None,
+            transition: None,
+        });
+        engine.logs.push(KeystrokeLog {
+            expected: 'b',
+            actual: 'b',
+            timestamp_ms: 100,
+            iki_ms: 100,
+            finger: None,
+            transition: None,
+        });
+        engine.logs.push(KeystrokeLog {
+            expected: 'c',
+            actual: 'c',
+            timestamp_ms: 300,
+            iki_ms: 200,
+            finger: None,
+            transition: None,
+        });
+        engine.logs.push(KeystrokeLog {
+            expected: 'd',
+            actual: 'd',
+            timestamp_ms: 600,
+            iki_ms: 300,
+            finger: None,
+            transition: None,
+        });
 
-        assert_eq!(engine.avg_iki_ms(), 200.0);
+        assert_eq!(engine.avg_iki_ms(), Some(200.0));
         assert_eq!(engine.median_iki(), 200.0);
     }
 }

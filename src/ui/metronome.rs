@@ -49,9 +49,9 @@ pub fn draw_cadence_metronome(frame: &mut Frame, area: Rect, app: &App, theme: &
         return;
     }
 
-    let num_typed = app.typed.len();
-    let consistency = app.latency_engine.cadence.consistency_pct();
-    let state = CadenceState::from_consistency(consistency, num_typed);
+    let measured = app.latency_engine.cadence.consistency_pct();
+    let consistency = measured.unwrap_or(0.0);
+    let state = CadenceState::from_consistency(consistency, if measured.is_some() { 3 } else { 0 });
 
     let (state_color, state_label) = match state {
         CadenceState::Ready => (theme.muted, state.label()),
@@ -60,7 +60,7 @@ pub fn draw_cadence_metronome(frame: &mut Frame, area: Rect, app: &App, theme: &
         CadenceState::Hesitant => (theme.error, state.label()),
     };
 
-    let bar_width = 24usize;
+    let bar_width = 16usize;
     let (filled_count, has_marker, empty_count) = if state == CadenceState::Ready {
         (0, false, bar_width)
     } else {
@@ -88,22 +88,30 @@ pub fn draw_cadence_metronome(frame: &mut Frame, area: Rect, app: &App, theme: &
     let line = Line::from(vec![
         Span::styled(
             "CADENCE: ",
-            Style::default().fg(theme.title).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme.title)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled("[", Style::default().fg(theme.border)),
         Span::styled(
             filled_str,
-            Style::default().fg(state_color).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(state_color)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             marker_str,
-            Style::default().fg(state_color).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(state_color)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(empty_str, Style::default().fg(theme.muted)),
         Span::styled("] ", Style::default().fg(theme.border)),
         Span::styled(
             format!("{pct_str} "),
-            Style::default().fg(state_color).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(state_color)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(state_label, Style::default().fg(state_color)),
     ]);
@@ -119,10 +127,25 @@ mod tests {
     #[test]
     fn test_cadence_state_classification() {
         assert_eq!(CadenceState::from_consistency(98.0, 1), CadenceState::Ready);
-        assert_eq!(CadenceState::from_consistency(92.0, 5), CadenceState::FlowState);
-        assert_eq!(CadenceState::from_consistency(89.9, 10), CadenceState::Staccato);
-        assert_eq!(CadenceState::from_consistency(75.0, 10), CadenceState::Staccato);
-        assert_eq!(CadenceState::from_consistency(74.9, 10), CadenceState::Hesitant);
-        assert_eq!(CadenceState::from_consistency(40.0, 15), CadenceState::Hesitant);
+        assert_eq!(
+            CadenceState::from_consistency(92.0, 5),
+            CadenceState::FlowState
+        );
+        assert_eq!(
+            CadenceState::from_consistency(89.9, 10),
+            CadenceState::Staccato
+        );
+        assert_eq!(
+            CadenceState::from_consistency(75.0, 10),
+            CadenceState::Staccato
+        );
+        assert_eq!(
+            CadenceState::from_consistency(74.9, 10),
+            CadenceState::Hesitant
+        );
+        assert_eq!(
+            CadenceState::from_consistency(40.0, 15),
+            CadenceState::Hesitant
+        );
     }
 }

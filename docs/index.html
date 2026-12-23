@@ -63,7 +63,7 @@
         </p>
 
         <p>
-          Yubi is engineered to eliminate cognitive hesitation latencies and systematically transition typists from conscious finger reaches to automatic neuromuscular reflex loops. Running entirely inside your terminal with sub-millisecond execution times, zero browser overhead, and zero telemetry, all typing metrics, bigram hesitation records, and progression curves are computed and stored purely on local disk.
+          Yubi is engineered to eliminate cognitive hesitation latencies and systematically transition typists from conscious finger reaches to automatic neuromuscular reflex loops. Yubi runs entirely inside your terminal with local analytics and optional progress storage.
         </p>
 
         <p>
@@ -88,7 +88,7 @@
         <h2>2. Biomechanical Speed Acceleration</h2>
         
         <p>
-          Traditional typing tutors measure gross WPM and net accuracy as post-round aggregates. Yubi treats typing as continuous neuromuscular motor control, monitoring velocity benchmarks, microsecond latencies, and finger movement patterns in real time.
+          Traditional typing tutors measure gross WPM and net accuracy as post-round aggregates. Yubi treats typing as continuous neuromuscular motor control, monitoring velocity benchmarks, millisecond inter-key intervals, and keyboard-layout finger assignments in real time.
         </p>
 
         <h3>Ghost Pacer &amp; Real-Time Delta</h3>
@@ -96,9 +96,9 @@
           A visual velocity cursor glides character-by-character through the target text at your target pace or personal best WPM. The practice interface displays an active delta badge showing your instantaneous lead or lag:
         </p>
         <ul>
-          <li><strong>Pacer Target Modes:</strong> Configurable benchmarks at 40, 60, 80, 100, 120, 140 WPM, or dynamic Personal Best (<code>pb</code>) computed from your historical records for the active level and mode.</li>
-          <li><strong>Lead / Lag Delta Badge:</strong> Live differential display (e.g., <code>▲ +6.4 WPM</code> when ahead of target, <code>▼ -3.2 WPM</code> when falling behind).</li>
-          <li><strong>Glide Synchronization:</strong> Smooth interpolation synchronized with microsecond precision timers to maintain a uniform visual target across all terminal refresh rates.</li>
+          <li><strong>Pacer Target Modes:</strong> Configurable benchmarks at 40, 60, 80, 100 or 120 WPM, or Personal Best computed from your recorded rounds.</li>
+          <li><strong>Lead / Lag Delta Badge:</strong> Live differential display (e.g., <code>+6.4 WPM</code> when ahead of target, <code>-3.2 WPM</code> when falling behind).</li>
+          <li><strong>Glide Synchronization:</strong> The ghost position follows elapsed monotonic time and excludes automatic formatting.</li>
         </ul>
 
         <h3>Burst &amp; Timed Sprint Engine</h3>
@@ -108,21 +108,22 @@
         <ul>
           <li><strong>5-Word Micro-Bursts:</strong> Ultra-short rounds focused on instantaneous lexical retrieval and high-speed motor execution.</li>
           <li><strong>Countdown Sprints (15s, 30s, 60s):</strong> Timed practice blocks with continuous text streaming. As you type through the visible buffer, lines replenish dynamically to ensure uninterrupted typing flow.</li>
-          <li><strong>Stepping Ladder:</strong> Post-round debrief options allow typists to step target pace upward in +5 WPM increments upon meeting accuracy criteria.</li>
+          <li><strong>Stepping Ladder:</strong> A fixed target rises by 5 WPM when the round meets that speed and at least 96% accuracy.</li>
         </ul>
 
         <h3>Inter-Key Interval (IKI) Hesitation Tracking</h3>
         <p>
-          Every keystroke transition is timed to the microsecond. The latency formula measures the exact delta between the release of character <em>n-1</em> and the press of character <em>n</em>:
+          The latency formula measures milliseconds between consecutive practice-key press events using a monotonic clock:
         </p>
         <pre><code>T_latency = t_n - t_(n-1)</code></pre>
         <p>
-          The engine analyzes and categorizes every key transition into one of three biomechanical transition classes:
+          The engine analyzes and categorizes every key transition into one of four biomechanical transition classes for successful consecutive keys:
         </p>
         <ul>
           <li><strong>Alternating Hands:</strong> Keystrokes alternating between left and right hands (e.g., <code>f</code> followed by <code>j</code>). Mechanically fastest as one hand prepares while the other strikes.</li>
           <li><strong>Same-Hand Rolls:</strong> Keystrokes executed by adjacent fingers on the same hand (e.g., <code>d</code> followed by <code>e</code>). Fluid inward or outward rolling motions.</li>
           <li><strong>Same-Finger Leaps:</strong> Successive keystrokes requiring the identical finger to jump across row tiers (e.g., <code>c</code> to <code>e</code> with the left middle finger). Primary source of mechanical bottlenecks and hesitation spikes.</li>
+          <li><strong>Weak-Finger Transitions:</strong> Same-hand transitions involving a ring or pinky finger.</li>
         </ul>
       </section>
 
@@ -143,13 +144,13 @@
           <li><strong>Opposite-Hand Shift Chording:</strong> When typing uppercase characters or symbols requiring Shift, the corresponding opposite-hand Shift key glows to enforce proper ergonomic bi-manual chording.</li>
           <li><strong>Thermal Error Decay:</strong> Erroneously struck keys trigger a thermal glow with an instantaneous heat increment:
             <pre><code>H_k = min(1.0, H_k + 0.4)</code></pre>
-            The heat value decays exponentially over successive frames, providing persistent visual awareness of recurring mistake clusters without interrupting practice.
+            The heat value decays linearly over time, providing persistent visual awareness of recurring mistake clusters without interrupting practice.
           </li>
         </ul>
 
         <h3>Cadence &amp; Rhythm Metronome</h3>
         <p>
-          Consistent keystroke cadence prevents stuttering and premature fatigue. The cadence engine calculates the rolling coefficient of variation (CV) across your last 10 keystroke intervals:
+          Consistent keystroke cadence prevents stuttering and premature fatigue. The cadence engine calculates the rolling coefficient of variation (CV) across your last 15 keystroke intervals:
         </p>
         <pre><code>CV = standard_deviation(IKI) / mean(IKI)</code></pre>
         <p>
@@ -158,7 +159,7 @@
         <ul>
           <li><strong>Locked / Steady Flow:</strong> Smooth, evenly spaced strokes producing minimal cognitive strain.</li>
           <li><strong>Moderate Variation:</strong> Minor micro-pauses between unfamiliar syllables or symbol transitions.</li>
-          <li><strong>Hesitation Spike:</strong> Abrupt pauses exceeding 3× median latency, indicating hesitation or lexical searching.</li>
+          <li><strong>Hesitation Spike:</strong> An uneven rhythm with a high coefficient of variation.</li>
         </ul>
 
         <h3>Instant Replay Post-Round Debrief</h3>
@@ -167,8 +168,8 @@
         </p>
         <ul>
           <li><strong>Keystroke Velocity Timeline:</strong> Braille-based continuous speed curve mapping your instantaneous pace across the entire passage.</li>
-          <li><strong>Slowest Bigram Table:</strong> Top 5 slowest two-character transitions with average latency in milliseconds and finger movement classifications.</li>
-          <li><strong>Weakest Finger Identification:</strong> Identifies the finger with the highest error rate or latency drag.</li>
+          <li><strong>Slowest Bigram Table:</strong> Repeated two-character transitions ranked by measured average latency, plus successful transition classes.</li>
+          <li><strong>Weakest Finger Identification:</strong> The finger dashboard identifies the highest recorded error rate for targeted practice.</li>
           <li><strong>One-Touch Action Shortcuts:</strong> Press <kbd>r</kbd> to retry the exact same passage to reinforce motor pathways, or <kbd>w</kbd> to automatically generate an isolation drill targeting your weakest finger.</li>
         </ul>
       </section>
@@ -183,7 +184,7 @@
 
         <h3>Tab 1: Trends &amp; Continuous Braille Curves</h3>
         <p>
-          High-resolution Braille canvas charts graphing historical speed (WPM) and accuracy (%) progression over your last 30 practice sessions. A 90% benchmark target guide line is drawn across the canvas to provide a persistent accuracy threshold.
+          High-resolution Braille canvas charts graphing historical speed (WPM) and accuracy (%) progression across the selected practice sessions. A 90% benchmark target guide line is drawn across the canvas to provide a persistent accuracy threshold.
         </p>
 
         <h3>Tab 2: Keyboard Heatmap &amp; Interactive Key Inspector</h3>
@@ -198,11 +199,11 @@
 
         <h3>Tab 3: Biomechanical Finger Load Balance</h3>
         <p>
-          Comparative horizontal bar meters analyzing workload distribution, latency index, and accuracy across all 10 fingers:
+          Comparative horizontal bar meters analyzing workload distribution, measured inter-key latency, and accuracy across all 10 fingers:
         </p>
         <ul>
           <li>Workload share percentage per finger relative to total session volume.</li>
-          <li>Average transition latency index per finger.</li>
+          <li>Average inter-key interval for successful transitions to each finger.</li>
           <li>Left vs. Right hand symmetry evaluation to identify hand imbalance or asymmetrical muscle strain.</li>
         </ul>
 
@@ -213,12 +214,12 @@
 
         <h3>Tab 5: Session History Log</h3>
         <p>
-          A scrollable, paginated chronological table detailing every completed round. Each row includes timestamp, duration, WPM, accuracy %, stroke volume, error count, median IKI, and rhythm consistency score.
+          A scrollable, paginated chronological table detailing every completed round. Each row includes timestamp, duration, WPM, accuracy %, stroke volume, error count, average IKI, and rhythm consistency score.
         </p>
 
         <h3>Slicing Filter Engine</h3>
         <p>
-          All dashboard tabs support dynamic, instantaneous filtering without reloading or recomputing from scratch:
+          All dashboard tabs support dynamic, instantaneous filtering without reloading history from disk:
         </p>
         <ul>
           <li><kbd>t</kbd>: Cycle Time Filter (All Time &rarr; Past 7 Days &rarr; Past 30 Days).</li>
@@ -258,7 +259,7 @@
 
         <h3>Bigram Hesitation Ladder</h3>
         <p>
-          The bigram engine identifies transitions where your measured IKI latency is significantly higher than your baseline average, and generates an automated 3-tier progressive drill:
+          The bigram engine identifies transitions with the highest recorded average latency, and generates an automated 3-tier progressive drill:
         </p>
         <ul>
           <li><strong>Tier 1 (Isolation):</strong> Repetitive bigram pulses with rhythm variation (e.g., <code>qu qu qui que squ qua qu</code>).</li>
@@ -287,7 +288,7 @@
         </p>
         <ul>
           <li><strong>QWERTY:</strong> Standard baseline layout.</li>
-          <li><strong>Colemak &amp; Colemak-DH:</strong> Modern ergonomic layout optimized for home-row rolling.</li>
+          <li><strong>Colemak &amp; Colemak-DH (ortholinear):</strong> Modern ergonomic layout optimized for home-row rolling.</li>
           <li><strong>Dvorak:</strong> Vowel-clustered layout maximizing alternating-hand strokes.</li>
         </ul>
 
@@ -304,7 +305,7 @@
         <h3>Editor-Grade Shortcuts</h3>
         <ul>
           <li><kbd>Ctrl+Backspace</kbd> / <kbd>Ctrl+W</kbd>: Fast delete preceding word without mashing single backspaces.</li>
-          <li><kbd>Ctrl+R</kbd>: Instant round restart with freshly generated text without returning to setup.</li>
+          <li><kbd>Ctrl+R</kbd>: Restart the same prompt without returning to setup.</li>
         </ul>
 
         <h3>Color Theme Engine</h3>
@@ -354,6 +355,8 @@
                 <td>Quit Yubi</td>
               </tr>
 
+              <tr><td>Setup Screen</td><td><kbd>d</kbd> / <kbd>p</kbd></td><td>Open dashboard / toggle progress saving</td></tr>
+              <tr><td>Setup / Dashboard</td><td><kbd>s</kbd></td><td>Retry unsaved rounds</td></tr>
               <!-- Practice Round -->
               <tr>
                 <td>Practice Round</td>
@@ -373,7 +376,7 @@
               <tr>
                 <td>Practice Round</td>
                 <td><kbd>Ctrl+R</kbd></td>
-                <td>Restart round with fresh text</td>
+                <td>Restart the same prompt</td>
               </tr>
               <tr>
                 <td>Practice Round</td>
@@ -431,8 +434,8 @@
               </tr>
               <tr>
                 <td>Dashboard</td>
-                <td><kbd>l</kbd> / <kbd>m</kbd></td>
-                <td>Cycle Difficulty Level &amp; Practice Mode filters</td>
+                <td><kbd>l</kbd> / <kbd>m</kbd> / <kbd>k</kbd></td>
+                <td>Cycle difficulty, mode and keyboard layout filters</td>
               </tr>
               <tr>
                 <td>Dashboard</td>
@@ -452,7 +455,7 @@
               <tr>
                 <td>Dashboard</td>
                 <td><kbd>r</kbd> / <kbd>Esc</kbd></td>
-                <td>Return to Setup screen / Exit dashboard</td>
+                <td>Return to Setup</td>
               </tr>
             </tbody>
           </table>
@@ -469,7 +472,7 @@
 
         <h3>Method 1: Single-Run Script (Recommended)</h3>
         <p>
-          Downloads, verifies, and runs Yubi directly inside your terminal with a single command:
+          Downloads and verifies a release binary, or builds the locked Rust source. The installer displays PATH instructions if needed:
         </p>
         <div class="code-block">
           <pre><code>curl -fsSL https://raw.githubusercontent.com/temesgensida-code/yubi/main/install.sh | bash</code></pre>
@@ -478,13 +481,13 @@
 
         <h3>Method 2: Build from Source</h3>
         <p>
-          Clone the Git repository and compile with Rust 1.75+ toolchain:
+          Clone the Git repository and compile with Rust 1.89+ toolchain:
         </p>
         <div class="code-block">
           <pre><code>git clone https://github.com/temesgensida-code/yubi.git
 cd yubi
-cargo run --release</code></pre>
-          <button class="copy-btn" onclick="copyCode(this, 'git clone https://github.com/temesgensida-code/yubi.git &amp;&amp; cd yubi &amp;&amp; cargo run --release')">Copy</button>
+cargo run --locked --release</code></pre>
+          <button class="copy-btn" onclick="copyCode(this, 'git clone https://github.com/temesgensida-code/yubi.git &amp;&amp; cd yubi &amp;&amp; cargo run --locked --release')">Copy</button>
         </div>
 
         <h3>Method 3: Install Binary to Cargo Path</h3>
@@ -494,17 +497,20 @@ cargo run --release</code></pre>
         <div class="code-block">
           <pre><code>git clone https://github.com/temesgensida-code/yubi.git
 cd yubi
-cargo install --path .</code></pre>
-          <button class="copy-btn" onclick="copyCode(this, 'git clone https://github.com/temesgensida-code/yubi.git &amp;&amp; cd yubi &amp;&amp; cargo install --path .')">Copy</button>
+cargo install --locked --path .</code></pre>
+          <button class="copy-btn" onclick="copyCode(this, 'git clone https://github.com/temesgensida-code/yubi.git &amp;&amp; cd yubi &amp;&amp; cargo install --locked --path .')">Copy</button>
         </div>
 
+        <h3>Scoring and local progress</h3>
+        <p>Net WPM counts correct characters still in the text buffer; raw WPM and accuracy use actual practice-character attempts. Corrections retain their error statistics, while automatic formatting does not count as input. Empty rounds have no accuracy or consistency score.</p>
+        <p>New sessions are appended to <code>history.jsonl</code> in the existing local <code>fingertrack</code> configuration directory. Legacy history is read alongside the journal. With tracking off, new rounds stay in memory. The interface supports 60×20 terminals and expands the live keyboard on larger screens.</p>
         <h3>Automated Test Suite Verification</h3>
         <p>
           To run Yubi's complete unit and regression test suite:
         </p>
         <div class="code-block">
-          <pre><code>cargo test</code></pre>
-          <button class="copy-btn" onclick="copyCode(this, 'cargo test')">Copy</button>
+          <pre><code>cargo test --locked</code></pre>
+          <button class="copy-btn" onclick="copyCode(this, 'cargo test --locked')">Copy</button>
         </div>
       </section>
 
@@ -525,7 +531,7 @@ cargo install --path .</code></pre>
         </div>
       </div>
       <p style="color:var(--text-faint); font-size:0.8rem; margin-bottom:0;">
-        100% Rust &amp; Ratatui. Sub-millisecond execution, pure local telemetry, zero external dependencies.
+        100% Rust &amp; Ratatui. Local processing, optional progress storage.
       </p>
     </div>
   </footer>

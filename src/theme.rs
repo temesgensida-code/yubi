@@ -97,74 +97,74 @@ pub fn get_theme(id: ThemeId) -> Theme {
             error_flash_bg: Color::Rgb(120, 20, 20),
             cursor_bg: Color::Yellow,
             cursor_fg: Color::Black,
-            untyped: Color::DarkGray,
-            untyped_current_word: Color::Gray,
+            untyped: Color::Gray,
+            untyped_current_word: Color::White,
             accent: Color::Cyan,
             warning: Color::LightRed,
             muted: Color::DarkGray,
             brand: Color::Rgb(48, 57, 53),
         },
         ThemeId::CatppuccinMocha => Theme {
-            border: Color::Rgb(88, 91, 112),         // Surface2
+            border: Color::Rgb(88, 91, 112),           // Surface2
             border_focused: Color::Rgb(203, 166, 247), // Mauve
             title: Color::Rgb(203, 166, 247),
-            correct: Color::Rgb(166, 227, 161),       // Green
-            error: Color::Rgb(243, 139, 168),         // Red
+            correct: Color::Rgb(166, 227, 161), // Green
+            error: Color::Rgb(243, 139, 168),   // Red
             error_flash_bg: Color::Rgb(130, 30, 50),
-            cursor_bg: Color::Rgb(249, 226, 175),     // Peach
-            cursor_fg: Color::Rgb(17, 17, 27),        // Crust
-            untyped: Color::Rgb(108, 112, 134),       // Overlay0
+            cursor_bg: Color::Rgb(249, 226, 175), // Peach
+            cursor_fg: Color::Rgb(17, 17, 27),    // Crust
+            untyped: Color::Rgb(108, 112, 134),   // Overlay0
             untyped_current_word: Color::Rgb(205, 214, 244), // Text
-            accent: Color::Rgb(137, 180, 250),        // Blue
-            warning: Color::Rgb(250, 179, 135),       // Peach
+            accent: Color::Rgb(137, 180, 250),    // Blue
+            warning: Color::Rgb(250, 179, 135),   // Peach
             muted: Color::Rgb(108, 112, 134),
-            brand: Color::Rgb(49, 50, 68),            // Surface0
+            brand: Color::Rgb(49, 50, 68), // Surface0
         },
         ThemeId::TokyoNight => Theme {
-            border: Color::Rgb(65, 72, 104),          // Dark border
+            border: Color::Rgb(65, 72, 104),           // Dark border
             border_focused: Color::Rgb(122, 162, 247), // Soft Blue
             title: Color::Rgb(122, 162, 247),
-            correct: Color::Rgb(158, 206, 106),       // Green
-            error: Color::Rgb(247, 118, 142),         // Red
+            correct: Color::Rgb(158, 206, 106), // Green
+            error: Color::Rgb(247, 118, 142),   // Red
             error_flash_bg: Color::Rgb(140, 30, 45),
-            cursor_bg: Color::Rgb(224, 175, 104),     // Yellow
+            cursor_bg: Color::Rgb(224, 175, 104), // Yellow
             cursor_fg: Color::Rgb(26, 27, 38),
             untyped: Color::Rgb(86, 95, 137),
             untyped_current_word: Color::Rgb(192, 202, 245),
-            accent: Color::Rgb(125, 207, 255),        // Cyan
-            warning: Color::Rgb(255, 158, 100),       // Orange
+            accent: Color::Rgb(125, 207, 255),  // Cyan
+            warning: Color::Rgb(255, 158, 100), // Orange
             muted: Color::Rgb(86, 95, 137),
             brand: Color::Rgb(36, 40, 59),
         },
         ThemeId::Nord => Theme {
-            border: Color::Rgb(76, 86, 106),          // Polar Night 3
+            border: Color::Rgb(76, 86, 106),           // Polar Night 3
             border_focused: Color::Rgb(136, 192, 208), // Frost Blue
             title: Color::Rgb(136, 192, 208),
-            correct: Color::Rgb(163, 190, 140),       // Aurora Green
-            error: Color::Rgb(191, 97, 106),          // Aurora Red
+            correct: Color::Rgb(163, 190, 140), // Aurora Green
+            error: Color::Rgb(191, 97, 106),    // Aurora Red
             error_flash_bg: Color::Rgb(120, 35, 45),
-            cursor_bg: Color::Rgb(235, 203, 139),     // Aurora Yellow
+            cursor_bg: Color::Rgb(235, 203, 139), // Aurora Yellow
             cursor_fg: Color::Rgb(46, 52, 64),
             untyped: Color::Rgb(94, 129, 172),
             untyped_current_word: Color::Rgb(236, 239, 244), // Snow Storm
             accent: Color::Rgb(136, 192, 208),
-            warning: Color::Rgb(208, 135, 112),       // Aurora Orange
+            warning: Color::Rgb(208, 135, 112), // Aurora Orange
             muted: Color::Rgb(76, 86, 106),
             brand: Color::Rgb(59, 66, 82),
         },
         ThemeId::GruvboxDark => Theme {
             border: Color::Rgb(102, 92, 84),          // Gray 246
-            border_focused: Color::Rgb(250, 189, 47),  // Bright Yellow
+            border_focused: Color::Rgb(250, 189, 47), // Bright Yellow
             title: Color::Rgb(250, 189, 47),
-            correct: Color::Rgb(184, 187, 38),        // Bright Green
-            error: Color::Rgb(251, 73, 52),           // Bright Red
+            correct: Color::Rgb(184, 187, 38), // Bright Green
+            error: Color::Rgb(251, 73, 52),    // Bright Red
             error_flash_bg: Color::Rgb(140, 25, 25),
-            cursor_bg: Color::Rgb(254, 128, 25),      // Bright Orange
+            cursor_bg: Color::Rgb(254, 128, 25), // Bright Orange
             cursor_fg: Color::Rgb(40, 40, 40),
             untyped: Color::Rgb(146, 131, 116),
             untyped_current_word: Color::Rgb(235, 219, 178), // Light1
-            accent: Color::Rgb(104, 157, 106),        // Aqua
-            warning: Color::Rgb(214, 93, 14),         // Orange
+            accent: Color::Rgb(104, 157, 106),               // Aqua
+            warning: Color::Rgb(214, 93, 14),                // Orange
             muted: Color::Rgb(124, 111, 100),
             brand: Color::Rgb(60, 56, 54),
         },

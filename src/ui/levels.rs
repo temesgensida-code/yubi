@@ -1,236 +1,139 @@
-//! Tab 4: Performance breakdown by Difficulty Level and Training Mode.
-
+//! Comparison across every training mode and difficulty, including old records.
+use crate::{app::App, persistence::SessionSnapshot, theme::Theme};
 use ratatui::{
-    layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    widgets::{Cell, Paragraph, Row, Table, Wrap},
+    layout::{Constraint, Rect},
+    style::{Modifier, Style},
+    widgets::{Cell, Paragraph, Row, Table},
     Frame,
 };
 
-use crate::app::App;
-use crate::persistence::SessionSnapshot;
-use crate::theme::Theme;
-
 #[derive(Default)]
-struct CategoryMetrics {
-    sessions: usize,
-    sum_wpm: f64,
-    peak_wpm: f64,
-    sum_acc: f64,
-    keystrokes: u64,
+struct Category {
+    rounds: usize,
+    speed: f64,
+    peak: f64,
+    accuracy: f64,
+    measured: usize,
+    keys: u64,
     errors: u64,
 }
-
-impl CategoryMetrics {
+impl Category {
     fn add(&mut self, s: &SessionSnapshot) {
-        self.sessions += 1;
-        self.sum_wpm += s.wpm;
-        if s.wpm > self.peak_wpm {
-            self.peak_wpm = s.wpm;
+        self.rounds += 1;
+        self.speed += s.wpm;
+        self.peak = self.peak.max(s.wpm);
+        if let Some(acc) = s.accuracy() {
+            self.accuracy += acc;
+            self.measured += 1;
         }
-        self.sum_acc += s.overall_accuracy.unwrap_or(0.0);
-        self.keystrokes += s.total_keystrokes.unwrap_or(0);
+        self.keys += s.total_keystrokes.unwrap_or(0);
         self.errors += s.error_count.unwrap_or(0);
     }
-
-    fn avg_wpm(&self) -> f64 {
-        if self.sessions > 0 {
-            self.sum_wpm / self.sessions as f64
-        } else {
-            0.0
-        }
-    }
-
-    fn avg_acc(&self) -> f64 {
-        if self.sessions > 0 {
-            self.sum_acc / self.sessions as f64
-        } else {
-            0.0
-        }
-    }
-
-    fn error_rate(&self) -> f64 {
-        if self.keystrokes > 0 {
-            (self.errors as f64 / self.keystrokes as f64) * 100.0
-        } else {
-            0.0
-        }
+    fn row(&self, label: &str, theme: &Theme) -> Row<'static> {
+        let acc = (self.measured > 0).then(|| self.accuracy / self.measured as f64);
+        Row::new(vec![
+            Cell::from(label.to_string()),
+            Cell::from(self.rounds.to_string()),
+            Cell::from(if self.rounds > 0 {
+                format!("{:.1}", self.speed / self.rounds as f64)
+            } else {
+                "—".into()
+            }),
+            Cell::from(if self.rounds > 0 {
+                format!("{:.1}", self.peak)
+            } else {
+                "—".into()
+            }),
+            Cell::from(super::percent(acc)).style(Style::default().fg(match acc {
+                Some(a) if a >= 95.0 => theme.correct,
+                Some(a) if a >= 90.0 => theme.warning,
+                Some(_) => theme.error,
+                None => theme.muted,
+            })),
+            Cell::from(self.keys.to_string()),
+            Cell::from(self.errors.to_string()),
+        ])
     }
 }
 
 pub fn draw_levels(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let filtered = app.filtered_sessions();
-
     if filtered.is_empty() {
-        let para = Paragraph::new("No session records found matching the active filters.\nAdjust filters [t], [l], [m] to inspect historical performance.")
-            .block(theme.block("Level & Mode Performance Breakdown"))
-            .wrap(Wrap { trim: true });
-        frame.render_widget(para, area);
+        frame.render_widget(
+            Paragraph::new("No sessions match these filters.")
+                .block(theme.block("Performance breakdown")),
+            area,
+        );
         return;
     }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
-        .split(area);
-
-    draw_level_table(frame, chunks[0], &filtered, theme);
-    draw_mode_table(frame, chunks[1], &filtered, theme);
-}
-
-fn draw_level_table(frame: &mut Frame, area: Rect, sessions: &[&SessionSnapshot], theme: &Theme) {
-    let mut beg = CategoryMetrics::default();
-    let mut int = CategoryMetrics::default();
-    let mut adv = CategoryMetrics::default();
-
-    for s in sessions {
-        match s.level.as_deref() {
-            Some("Beginner") => beg.add(s),
-            Some("Intermediate") => int.add(s),
-            Some("Advanced") => adv.add(s),
-            _ => {}
-        }
+    let mut levels: [Category; 4] = std::array::from_fn(|_| Category::default());
+    let mut modes: [Category; 6] = std::array::from_fn(|_| Category::default());
+    for s in filtered {
+        levels[match s.level.as_deref() {
+            Some("Beginner") => 0,
+            Some("Intermediate") => 1,
+            Some("Advanced") => 2,
+            _ => 3,
+        }]
+        .add(s);
+        modes[match s.training_mode.as_deref() {
+            Some("Targeted") => 0,
+            Some("Random") => 1,
+            Some("Bigram Ladder") => 2,
+            Some("Code Syntax") => 3,
+            Some(mode) if mode.starts_with("Rust:") => 4,
+            _ => 5,
+        }]
+        .add(s);
     }
-
-    let header = Row::new(vec![
-        Cell::from("Difficulty Level"),
-        Cell::from("Sessions"),
-        Cell::from("Avg Speed"),
-        Cell::from("Peak Speed"),
-        Cell::from("Avg Accuracy"),
-        Cell::from("Keystrokes"),
-        Cell::from("Error Rate"),
-    ])
-    .style(
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD),
-    )
-    .bottom_margin(1);
-
-    let levels = [
-        ("Beginner (Short Words)", &beg),
-        ("Intermediate (Short Paragraphs)", &int),
-        ("Advanced (Full Paragraphs)", &adv),
-    ];
-
-    let rows: Vec<Row> = levels
+    let mut rows: Vec<_> = ["Beginner", "Intermediate", "Advanced", "Unknown level"]
         .iter()
-        .map(|(label, m)| {
-            let acc_style = if m.avg_acc() >= 95.0 {
-                Style::default().fg(theme.correct)
-            } else if m.avg_acc() >= 90.0 {
-                Style::default().fg(theme.warning)
-            } else {
-                Style::default().fg(theme.error)
-            };
-
-            Row::new(vec![
-                Cell::from(*label).style(Style::default().fg(Color::White)),
-                Cell::from(format!("{}", m.sessions)),
-                Cell::from(format!("{:.1} WPM", m.avg_wpm())),
-                Cell::from(format!("{:.1} WPM", m.peak_wpm)),
-                Cell::from(format!("{:.1}%", m.avg_acc())).style(acc_style),
-                Cell::from(format!("{}", m.keystrokes)),
-                Cell::from(format!("{:.1}%", m.error_rate())),
-            ])
-        })
+        .zip(&levels)
+        .filter(|(label, m)| **label != "Unknown level" || m.rounds > 0)
+        .map(|(label, m)| m.row(label, theme))
         .collect();
-
+    rows.extend(
+        [
+            "Targeted",
+            "Random",
+            "Bigram Ladder",
+            "Code Syntax",
+            "Rust Code",
+            "Unknown mode",
+        ]
+        .iter()
+        .zip(&modes)
+        .filter(|(label, m)| **label != "Unknown mode" || m.rounds > 0)
+        .map(|(label, m)| m.row(label, theme)),
+    );
     let table = Table::new(
         rows,
         [
-            Constraint::Length(34),
-            Constraint::Length(12),
-            Constraint::Length(14),
-            Constraint::Length(14),
-            Constraint::Length(16),
-            Constraint::Length(14),
-            Constraint::Length(14),
+            Constraint::Min(14),
+            Constraint::Length(7),
+            Constraint::Length(7),
+            Constraint::Length(7),
+            Constraint::Length(8),
+            Constraint::Length(7),
+            Constraint::Length(6),
         ],
     )
-    .header(header)
-    .block(theme.block("Performance Breakdown by Difficulty Level"));
-
-    frame.render_widget(table, area);
-}
-
-fn draw_mode_table(frame: &mut Frame, area: Rect, sessions: &[&SessionSnapshot], theme: &Theme) {
-    let mut targeted = CategoryMetrics::default();
-    let mut random = CategoryMetrics::default();
-    let mut bigram = CategoryMetrics::default();
-    let mut rust_code = CategoryMetrics::default();
-
-    for s in sessions {
-        match s.training_mode.as_deref() {
-            Some("Targeted") => targeted.add(s),
-            Some("Random") => random.add(s),
-            Some("Bigram Ladder") => bigram.add(s),
-            Some(m) if m.starts_with("Rust:") => rust_code.add(s),
-            _ => {}
-        }
-    }
-
-    let header = Row::new(vec![
-        Cell::from("Training Mode"),
-        Cell::from("Sessions"),
-        Cell::from("Avg Speed"),
-        Cell::from("Peak Speed"),
-        Cell::from("Avg Accuracy"),
-        Cell::from("Keystrokes"),
-        Cell::from("Error Rate"),
-    ])
-    .style(
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD),
+    .header(
+        Row::new([
+            "Level / mode",
+            "Rounds",
+            "Avg WPM",
+            "Peak",
+            "Acc",
+            "Keys",
+            "Errors",
+        ])
+        .style(
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
     )
-    .bottom_margin(1);
-
-    let modes = [
-        ("Targeted (Focus Weakest Finger)", &targeted),
-        ("Random (Standard Distribution)", &random),
-        ("Bigram Hesitation Ladder", &bigram),
-        ("Rust Code Practice", &rust_code),
-    ];
-
-    let rows: Vec<Row> = modes
-        .iter()
-        .map(|(label, m)| {
-            let acc_style = if m.avg_acc() >= 95.0 {
-                Style::default().fg(theme.correct)
-            } else if m.avg_acc() >= 90.0 {
-                Style::default().fg(theme.warning)
-            } else {
-                Style::default().fg(theme.error)
-            };
-
-            Row::new(vec![
-                Cell::from(*label).style(Style::default().fg(Color::White)),
-                Cell::from(format!("{}", m.sessions)),
-                Cell::from(format!("{:.1} WPM", m.avg_wpm())),
-                Cell::from(format!("{:.1} WPM", m.peak_wpm)),
-                Cell::from(format!("{:.1}%", m.avg_acc())).style(acc_style),
-                Cell::from(format!("{}", m.keystrokes)),
-                Cell::from(format!("{:.1}%", m.error_rate())),
-            ])
-        })
-        .collect();
-
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Length(34),
-            Constraint::Length(12),
-            Constraint::Length(14),
-            Constraint::Length(14),
-            Constraint::Length(16),
-            Constraint::Length(14),
-            Constraint::Length(14),
-        ],
-    )
-    .header(header)
-    .block(theme.block("Performance Breakdown by Training Mode"));
-
+    .block(theme.block("Difficulty & training mode"));
     frame.render_widget(table, area);
 }

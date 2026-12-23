@@ -1,18 +1,3 @@
-//! FingerTrack — a TUI typing trainer that tracks per-finger accuracy over
-//! time and visualizes it with terminal charts.
-//!
-//! Architecture:
-//! - `finger`      : the Finger enum, QWERTY -> finger keymap, TypingEngine
-//! - `generator`   : weak-finger-targeted word drills (used at Beginner level)
-//! - `paragraphs`  : finger-tagged paragraph bank (Intermediate/Advanced levels)
-//! - `persistence` : JSON load/save of cross-session history + app settings
-//! - `app`         : application state machine (Consent / Setup / Typing / Dashboard)
-//! - `theme`       : centralized color palette + shared widget helpers
-//! - `ui`          : pure rendering functions (ratatui widgets)
-//!
-//! `main.rs` only wires these together: terminal setup/teardown and the
-//! non-blocking input -> update -> draw loop.
-
 mod app;
 mod drills;
 mod engine;
@@ -27,10 +12,8 @@ use std::io;
 use std::time::Duration;
 
 use crossterm::{
-    event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-    },
+    cursor::Show,
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -38,94 +21,101 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 
 use app::{App, DashboardTab, Mode};
 
-/// How long each poll waits for an input event before giving up control and
-/// looping back to redraw. Keeps the UI responsive (redraws ~10x/sec even
-/// with no input - which also drives the live WPM sparkline and the error
-/// flash fade) without busy-spinning the CPU.
 const POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
-fn main() -> io::Result<()> {
-    let mut terminal = setup_terminal()?;
-    let app = App::new();
-    let result = run_app(&mut terminal, app);
-    restore_terminal(&mut terminal)?;
+/// Restores the terminal on normal exit, setup failures, I/O errors and unwinding.
+struct TerminalGuard;
 
-    if let Err(err) = &result {
-        eprintln!("Error: {err}");
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
     }
+}
+
+fn main() -> io::Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        Some("--version" | "-V") => {
+            println!("yubi {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!("Yubi — terminal typing trainer\nUsage: yubi [--help | --version]\nEnter starts practice; d opens history; Esc returns to Setup.");
+            return Ok(());
+        }
+        Some(arg) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Unknown argument {arg}. Run yubi --help."),
+            ))
+        }
+        None => {}
+    }
+    let app = App::new();
+    enable_raw_mode()?;
+    let guard = TerminalGuard;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let result = run_app(&mut terminal, app);
+    drop(terminal);
+    drop(guard);
     result
 }
 
-fn setup_terminal() -> io::Result<Terminal<CrosstermBackend<io::Stdout>>> {
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    // Mouse capture is on so the Dashboard's finger sidebar can support
-    // click-to-select (see `handle_mouse` / `App::handle_sidebar_click`).
-    // This does mean the terminal swallows normal text selection while
-    // FingerTrack is running; that trade-off only matters in the
-    // Dashboard, since Setup/Typing simply ignore mouse events.
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
-    let backend = CrosstermBackend::new(stdout);
-    Terminal::new(backend)
-}
-
-fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), DisableMouseCapture, LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-    Ok(())
-}
-
-/// The core loop: draw the current state, tick time-based effects, then
-/// non-blockingly poll for an input event and dispatch it. Because
-/// `event::poll` returns promptly even when nothing happened, the terminal
-/// stays responsive to resizes and we never block indefinitely on stdin.
 fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, mut app: App) -> io::Result<()> {
+    let mut quit_after_save_failure = false;
     loop {
         app.tick();
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
-
-        if event::poll(POLL_TIMEOUT)? {
-            match event::read()? {
-                Event::Key(key) => {
-                    // On some platforms (notably Windows) key events fire
-                    // on both press and release; only act on press to
-                    // avoid double-handling.
-                    if key.kind != KeyEventKind::Press {
-                        continue;
-                    }
-                    handle_key(&mut app, key);
-                }
-                Event::Mouse(mouse) => handle_mouse(&mut app, mouse),
-                Event::Resize(_, _) => {
-                    // Nothing to do explicitly: the next `terminal.draw`
-                    // call already re-queries the terminal size via
-                    // `frame.area()`, so layouts adapt automatically.
-                }
-                _ => {}
+        // Only animated practice rounds need a periodic redraw. Static views
+        // sleep until input or resize, even with a large history.
+        let event = if app.mode == Mode::Typing {
+            if event::poll(POLL_TIMEOUT)? {
+                Some(event::read()?)
+            } else {
+                None
+            }
+        } else {
+            Some(event::read()?)
+        };
+        if let Some(Event::Key(key)) = event {
+            let before = app.mode;
+            app.tick();
+            if before == Mode::Typing && app.mode != Mode::Typing {
+                continue;
+            }
+            if key.kind != KeyEventKind::Release {
+                handle_key(&mut app, key);
             }
         }
-
+        if app.history_error.is_none() {
+            quit_after_save_failure = false;
+        }
         if app.should_quit {
+            app.save_pending();
+            if let Some(error) = &app.history_error {
+                if quit_after_save_failure {
+                    return Err(io::Error::other(error.clone()));
+                }
+                quit_after_save_failure = true;
+                app.should_quit = false;
+                app.mode = Mode::Setup;
+                app.history_error =
+                    Some(format!("Unsaved rounds. [s] Retry, or quit again. {error}"));
+                continue;
+            }
             break;
         }
     }
     Ok(())
 }
 
-/// Routes mouse events. Currently the only interactive mouse target is the
-/// Dashboard's finger sidebar (left-click a row to select that finger);
-/// every other mode ignores mouse input entirely.
-fn handle_mouse(app: &mut App, mouse: MouseEvent) {
-    if app.mode != Mode::Dashboard {
+fn handle_key(app: &mut App, key: KeyEvent) {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'q'))
+    {
+        app.should_quit = true;
         return;
     }
-    if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
-        app.handle_sidebar_click(mouse.column, mouse.row);
-    }
-}
-
-fn handle_key(app: &mut App, key: KeyEvent) {
     if key.code == KeyCode::F(2) {
         app.cycle_theme();
         return;
@@ -144,6 +134,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Left => app.setup_cycle_left(),
             KeyCode::Right => app.setup_cycle_right(),
             KeyCode::Enter => app.start_new_round(),
+            KeyCode::Char('d') => app.mode = Mode::Dashboard,
+            KeyCode::Char('p') => app.set_tracking_consent(app.track_progress != Some(true)),
+            KeyCode::Char('s') => app.save_pending(),
             _ => {}
         },
         Mode::Typing => {
@@ -157,11 +150,17 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                         app.restart_current_round();
                         return;
                     }
-                    _ => {}
+                    _ => return,
                 }
             }
+            if key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SUPER)
+            {
+                return;
+            }
             match key.code {
-                KeyCode::Esc => app.should_quit = true,
+                KeyCode::Esc => app.cancel_round(),
                 KeyCode::Backspace => app.handle_backspace(),
                 KeyCode::Enter => {
                     app.handle_char_input('\n');
@@ -195,7 +194,8 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             _ => {}
         },
         Mode::Dashboard => match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => app.should_quit = true,
+            KeyCode::Char('q') => app.should_quit = true,
+            KeyCode::Esc => app.mode = Mode::Setup,
             KeyCode::Char('1') => app.set_dashboard_tab(DashboardTab::Trends),
             KeyCode::Char('2') => app.set_dashboard_tab(DashboardTab::KeyboardHeatmap),
             KeyCode::Char('3') => app.set_dashboard_tab(DashboardTab::FingerLoad),
@@ -205,22 +205,19 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::BackTab => app.prev_dashboard_tab(),
             KeyCode::Char('t') | KeyCode::Char('T') => app.cycle_time_filter(),
             KeyCode::Char('l') | KeyCode::Char('L') => app.cycle_level_filter(),
-            KeyCode::Char('m') | KeyCode::Char('M') => {
-                if app.dashboard_tab == DashboardTab::KeyboardHeatmap {
-                    app.cycle_heatmap_mode();
-                } else {
-                    app.cycle_mode_filter();
-                }
+            KeyCode::Char('m' | 'M') => app.cycle_mode_filter(),
+            KeyCode::Char('k' | 'K') => app.cycle_layout_filter(),
+            KeyCode::Char('h' | 'H') if app.dashboard_tab == DashboardTab::KeyboardHeatmap => {
+                app.cycle_heatmap_mode()
             }
-            KeyCode::Char('h') | KeyCode::Char('H') => app.cycle_heatmap_mode(),
-            KeyCode::Char('f') | KeyCode::Char('F') => app.cycle_time_filter(),
+            KeyCode::Char('s') => app.save_pending(),
             KeyCode::Up => match app.dashboard_tab {
                 DashboardTab::KeyboardHeatmap => app.move_heatmap_selection(-1, 0),
                 DashboardTab::SessionHistory => {
                     let count = app.filtered_sessions().len();
                     app.history_prev(count);
                 }
-                _ => app.select_prev_finger(),
+                _ => {}
             },
             KeyCode::Down => match app.dashboard_tab {
                 DashboardTab::KeyboardHeatmap => app.move_heatmap_selection(1, 0),
@@ -228,7 +225,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                     let count = app.filtered_sessions().len();
                     app.history_next(count);
                 }
-                _ => app.select_next_finger(),
+                _ => {}
             },
             KeyCode::Left => {
                 if app.dashboard_tab == DashboardTab::KeyboardHeatmap {
@@ -242,13 +239,13 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             }
             KeyCode::PageUp => {
                 if app.dashboard_tab == DashboardTab::SessionHistory {
-                    app.history_page_up(10);
+                    app.history_page_up(app.history_page_size);
                 }
             }
             KeyCode::PageDown => {
                 if app.dashboard_tab == DashboardTab::SessionHistory {
                     let count = app.filtered_sessions().len();
-                    app.history_page_down(count, 10);
+                    app.history_page_down(count, app.history_page_size);
                 }
             }
             KeyCode::Home => {
@@ -268,5 +265,40 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char('r') => app.mode = Mode::Setup,
             _ => {}
         },
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    #[test]
+    fn user_navigation_and_control_input() {
+        let mut app = App::new_test();
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        );
+        assert_eq!(app.mode, Mode::Dashboard);
+        app.dashboard_tab = DashboardTab::KeyboardHeatmap;
+        let previous_mode = app.mode_filter;
+        let previous_heat = app.heatmap_mode;
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
+        );
+        assert_ne!(previous_mode, app.mode_filter);
+        assert_eq!(previous_heat, app.heatmap_mode);
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Setup);
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+        );
+        assert!(app.typed.is_empty());
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Setup);
+        assert!(!app.should_quit);
+        assert!(app.history.sessions.is_empty());
     }
 }

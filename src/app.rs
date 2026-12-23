@@ -1,35 +1,23 @@
 //! Application state.
 //!
-//! Four modes now:
-//! - `Consent`: shown once, on first launch, asking whether to persist
-//!   progress to disk at all. Skipped on every later launch once answered.
-//! - `Setup`: choose a difficulty level, training mode, and round length
-//!   before a round. Choices persist across restarts (see
-//!   `persistence::AppSettings`).
-//! - `Typing`: the user is actively typing a generated practice string.
-//! - `Dashboard`: shown after a session ends, lets the user browse
-//!   per-finger historical accuracy/WPM/mistakes via sidebar + tabs (mouse
-//!   click or ↑/↓ to select a finger), and export history to CSV.
+//! Owns setup, round lifecycle, preferences, and historical navigation.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ratatui::layout::Rect;
-use ratatui::widgets::{ListState, TableState};
+use ratatui::widgets::TableState;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::latency::LatencyEngine;
+use crate::engine::latency::{rank_bigrams, BigramStat, LatencyEngine, RankedBigrams};
 use crate::engine::pacer::{GhostPacer, PacerMode};
-use crate::finger::{Finger, KeyboardLayout, ThumbPreference, TypingEngine};
+use crate::engine::round::{self, RoundSummary};
+use crate::finger::{heatmap_rows, Finger, KeyboardLayout, ThumbPreference, TypingEngine};
 use crate::generator;
 use crate::paragraphs;
 use crate::persistence::{self, AppSettings, SessionSnapshot, UserHistory};
 use crate::theme::{self, Theme, ThemeId};
 
-/// How many WPM samples to keep for the live sparkline (roughly this many
-/// seconds of history, since we sample about once a second).
-const WPM_SAMPLE_CAPACITY: usize = 40;
 /// How long a wrong keystroke stays "flash" red before settling to a
 /// duller, permanent red.
 pub const ERROR_FLASH_DURATION: Duration = Duration::from_millis(350);
@@ -43,24 +31,6 @@ pub enum Mode {
     Typing,
     Debrief,
     Dashboard,
-}
-
-/// Instant debrief analytics captured at the conclusion of a practice round.
-#[derive(Debug, Clone)]
-pub struct RoundSummary {
-    pub net_wpm: f64,
-    pub raw_wpm: f64,
-    pub accuracy_pct: f64,
-    pub consistency_pct: f64,
-    pub duration_secs: f64,
-    pub total_keystrokes: u64,
-    pub errors: u64,
-    pub velocity_timeline: Vec<(f64, f64)>,        // (timestamp_secs, instant_wpm)
-    pub error_points: Vec<(f64, f64)>,             // (timestamp_secs, instant_wpm)
-    pub slowest_bigrams: Vec<((char, char), f64)>, // (bigram, avg_latency_ms)
-    pub mistake_counts: Vec<((char, char), u64)>,  // top mistake substitutions
-    #[allow(dead_code)]
-    pub target_text: Vec<char>,                    // retained for instant [r] retry
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,10 +84,8 @@ pub enum PracticeDomain {
 
 impl PracticeDomain {
     #[allow(dead_code)]
-    pub const ALL: [PracticeDomain; 2] = [
-        PracticeDomain::NaturalLanguage,
-        PracticeDomain::RustCode,
-    ];
+    pub const ALL: [PracticeDomain; 2] =
+        [PracticeDomain::NaturalLanguage, PracticeDomain::RustCode];
 
     pub fn label(&self) -> &'static str {
         match self {
@@ -232,7 +200,10 @@ impl TrainingMode {
     }
 
     fn index(&self) -> usize {
-        TrainingMode::ALL.iter().position(|m| m == self).unwrap_or(0)
+        TrainingMode::ALL
+            .iter()
+            .position(|m| m == self)
+            .unwrap_or(0)
     }
 
     pub fn next(&self) -> TrainingMode {
@@ -401,9 +372,9 @@ impl TimeFilter {
 
     pub fn label(&self) -> &'static str {
         match self {
-            TimeFilter::All => "All Time",
-            TimeFilter::Last7Days => "Last 7 Days",
-            TimeFilter::Last30Days => "Last 30 Days",
+            TimeFilter::All => "All",
+            TimeFilter::Last7Days => "7d",
+            TimeFilter::Last30Days => "30d",
         }
     }
 
@@ -452,15 +423,17 @@ pub enum ModeFilter {
     Targeted,
     Random,
     BigramLadder,
+    CodeSyntax,
     RustCode,
 }
 
 impl ModeFilter {
-    pub const ALL: [ModeFilter; 5] = [
+    pub const ALL: [ModeFilter; 6] = [
         ModeFilter::All,
         ModeFilter::Targeted,
         ModeFilter::Random,
         ModeFilter::BigramLadder,
+        ModeFilter::CodeSyntax,
         ModeFilter::RustCode,
     ];
 
@@ -470,6 +443,7 @@ impl ModeFilter {
             ModeFilter::Targeted => "Targeted",
             ModeFilter::Random => "Random",
             ModeFilter::BigramLadder => "Bigram Ladder",
+            ModeFilter::CodeSyntax => "Code Syntax",
             ModeFilter::RustCode => "Rust Code",
         }
     }
@@ -497,7 +471,7 @@ impl HeatmapMode {
 
     pub fn label(&self) -> &'static str {
         match self {
-            HeatmapMode::FingerAccuracy => "Finger Accuracy",
+            HeatmapMode::FingerAccuracy => "Key Accuracy",
             HeatmapMode::KeyErrors => "Key Errors",
             HeatmapMode::KeystrokeLoad => "Keystroke Load",
         }
@@ -512,11 +486,11 @@ impl HeatmapMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DashboardTab {
     #[default]
-    Trends,           // [1] Trends & Progress
-    KeyboardHeatmap,  // [2] Keyboard Heatmap
-    FingerLoad,       // [3] Finger Load
-    LevelComparison,  // [4] Level Comparison
-    SessionHistory,   // [5] Session History
+    Trends, // [1] Trends & Progress
+    KeyboardHeatmap, // [2] Keyboard Heatmap
+    FingerLoad,      // [3] Finger Load
+    LevelComparison, // [4] Level Comparison
+    SessionHistory,  // [5] Session History
 }
 
 impl DashboardTab {
@@ -528,18 +502,11 @@ impl DashboardTab {
         DashboardTab::SessionHistory,
     ];
 
-    pub fn label(&self) -> &'static str {
-        match self {
-            DashboardTab::Trends => "[1] Trends & Progress",
-            DashboardTab::KeyboardHeatmap => "[2] Keyboard Heatmap",
-            DashboardTab::FingerLoad => "[3] Finger Load",
-            DashboardTab::LevelComparison => "[4] Level Comparison",
-            DashboardTab::SessionHistory => "[5] Session History",
-        }
-    }
-
     pub fn index(&self) -> usize {
-        DashboardTab::ALL.iter().position(|t| t == self).unwrap_or(0)
+        DashboardTab::ALL
+            .iter()
+            .position(|t| t == self)
+            .unwrap_or(0)
     }
 
     pub fn next(&self) -> DashboardTab {
@@ -551,21 +518,14 @@ impl DashboardTab {
     }
 }
 
-pub const HEATMAP_KEYS: &[&[char]] = &[
-    &['`', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '='],
-    &['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\\'],
-    &['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\''],
-    &['z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/'],
-    &[' '],
-];
-
 #[derive(Debug, Clone)]
 pub struct FilteredSummary {
     pub count: usize,
     pub total_count: usize,
+    pub legacy_count: usize,
     pub avg_wpm: f64,
     pub peak_wpm: f64,
-    pub avg_accuracy: f64,
+    pub avg_accuracy: Option<f64>,
     pub total_keystrokes: u64,
     pub total_errors: u64,
     pub streak_90: usize,
@@ -579,6 +539,7 @@ pub struct TypedChar {
     pub expected: char,
     pub actual: char,
     pub at: Instant,
+    pub automatic: bool,
 }
 
 impl TypedChar {
@@ -590,9 +551,14 @@ impl TypedChar {
 pub struct App {
     pub engine: TypingEngine,
     pub latency_engine: LatencyEngine,
+    adaptive_bigrams: RankedBigrams,
     pub history: UserHistory,
     pub history_path: PathBuf,
-    pub settings_path: PathBuf,
+    pub settings_path: Option<PathBuf>,
+    pending_sessions: VecDeque<SessionSnapshot>,
+    pub history_warning: Option<String>,
+    pub history_error: Option<String>,
+    pub settings_error: Option<String>,
 
     pub mode: Mode,
     pub should_quit: bool,
@@ -616,26 +582,16 @@ pub struct App {
     pub target: Vec<char>,
     pub typed: Vec<TypedChar>,
     pub session_start: Instant,
-    pub last_session_wpm: f64,
-    pub last_session_errors: u64,
-
-    pub finger_list_state: ListState,
+    initial_target_len: usize,
     pub dashboard_tab: DashboardTab,
     pub time_filter: TimeFilter,
     pub level_filter: LevelFilter,
     pub mode_filter: ModeFilter,
+    pub layout_filter: Option<KeyboardLayout>,
     pub heatmap_mode: HeatmapMode,
     pub selected_heatmap_key: char,
     pub history_table_state: TableState,
-    /// The screen area the finger sidebar's `List` was last drawn into,
-    /// recorded by `ui::draw_finger_sidebar` each frame so mouse clicks can
-    /// be hit-tested against it in `handle_sidebar_click`.
-    pub sidebar_area: Rect,
-
-    /// Rolling WPM samples for the live sparkline during a typing round.
-    pub wpm_samples: VecDeque<u64>,
-    last_wpm_sample_at: Instant,
-
+    pub history_page_size: usize,
     pub status_message: Option<String>,
     pub theme_id: ThemeId,
     pub keyboard_state: crate::ui::keyboard_live::LiveKeyboardState,
@@ -647,12 +603,41 @@ impl App {
     pub fn new() -> Self {
         let history_path = persistence::default_history_path();
         let settings_path = persistence::default_settings_path();
-        let settings = persistence::load_settings(&settings_path).unwrap_or_default();
-        // History is loaded regardless of the tracking preference so a user
-        // who already has data (or flips tracking back on later) can still
-        // see it; `track_progress` only gates whether *new* sessions get
-        // appended and saved (see `finish_session`).
-        let history = persistence::load_history(&history_path).unwrap_or_default();
+        let (settings, settings_error) = match persistence::load_settings(&settings_path) {
+            Ok(settings) => (settings, None),
+            Err(error) => (
+                AppSettings::default(),
+                Some(format!("Settings load failed: {error}")),
+            ),
+        };
+        let loaded = persistence::load_history(&history_path);
+        let history_warning = (!loaded.warnings.is_empty()).then(|| loaded.warnings.join(" • "));
+        let mut app = Self::from_state(settings, loaded.history, history_path, Some(settings_path));
+        app.history_warning = history_warning;
+        app.settings_error = settings_error;
+        app
+    }
+
+    #[cfg(test)]
+    pub fn new_test() -> Self {
+        let settings = AppSettings {
+            track_progress: Some(false),
+            ..AppSettings::default()
+        };
+        Self::from_state(
+            settings,
+            UserHistory::default(),
+            std::env::temp_dir().join(format!("yubi-test-{}.json", persistence::new_session_id())),
+            None,
+        )
+    }
+
+    fn from_state(
+        settings: AppSettings,
+        history: UserHistory,
+        history_path: PathBuf,
+        settings_path: Option<PathBuf>,
+    ) -> Self {
         let layout = settings.layout.unwrap_or_default();
         let thumb_preference = settings.thumb_preference.unwrap_or_default();
         let engine = TypingEngine::new_with_options(layout, thumb_preference);
@@ -663,13 +648,14 @@ impl App {
             PacerMode::Target(wpm) => wpm as f64,
             PacerMode::PersonalBest => {
                 let pb = history.best_wpm();
-                if pb > 0.0 { pb } else { 60.0 }
+                if pb > 0.0 {
+                    pb
+                } else {
+                    60.0
+                }
             }
         };
         let ghost_pacer = GhostPacer::new(pacer_mode, target_wpm);
-
-        let mut finger_list_state = ListState::default();
-        finger_list_state.select(Some(0));
 
         // Only ask once: if `track_progress` was already answered on a
         // previous launch, skip straight past the consent screen.
@@ -686,9 +672,14 @@ impl App {
         App {
             engine,
             latency_engine: LatencyEngine::new(),
+            adaptive_bigrams: Vec::new(),
             history,
             history_path,
             settings_path,
+            pending_sessions: VecDeque::new(),
+            history_warning: None,
+            history_error: None,
+            settings_error: None,
             mode,
             should_quit: false,
             level: settings.level,
@@ -704,23 +695,20 @@ impl App {
             target: Vec::new(),
             typed: Vec::new(),
             session_start: Instant::now(),
-            last_session_wpm: 0.0,
-            last_session_errors: 0,
-            finger_list_state,
+            initial_target_len: 0,
             dashboard_tab: DashboardTab::Trends,
             time_filter: TimeFilter::All,
             level_filter: LevelFilter::All,
             mode_filter: ModeFilter::All,
+            layout_filter: None,
             heatmap_mode: HeatmapMode::FingerAccuracy,
             selected_heatmap_key: 'e',
+            history_page_size: 10,
             history_table_state: {
                 let mut state = TableState::default();
                 state.select(Some(0));
                 state
             },
-            sidebar_area: Rect::default(),
-            wpm_samples: VecDeque::with_capacity(WPM_SAMPLE_CAPACITY),
-            last_wpm_sample_at: Instant::now(),
             status_message: None,
             theme_id,
             keyboard_state: crate::ui::keyboard_live::LiveKeyboardState::new(),
@@ -741,7 +729,7 @@ impl App {
 
     // ---- Settings persistence ---------------------------------------
 
-    fn save_settings(&self) {
+    fn save_settings(&mut self) {
         let settings = AppSettings {
             level: self.level,
             training_mode: self.training_mode,
@@ -754,23 +742,22 @@ impl App {
             practice_domain: Some(self.practice_domain),
             rust_topic: Some(self.rust_topic),
         };
-        // Best-effort: a failed settings write shouldn't crash a typing
-        // round, so errors are swallowed here (unlike history saves, which
-        // do report failures via `status_message` since losing recorded
-        // progress is more surprising to a user than losing a UI setting).
-        let _ = persistence::save_settings(&self.settings_path, &settings);
+        if let Some(path) = &self.settings_path {
+            self.settings_error = persistence::save_settings(path, &settings)
+                .err()
+                .map(|error| format!("Settings save failed: {error}"));
+        }
     }
 
     pub fn set_layout(&mut self, layout: KeyboardLayout) {
         self.layout = layout;
         self.engine.set_layout(layout);
-        self.save_settings();
+        self.selected_heatmap_key = heatmap_rows(layout)[1][0];
     }
 
     pub fn set_thumb_preference(&mut self, pref: ThumbPreference) {
         self.thumb_preference = pref;
         self.engine.set_thumb_preference(pref);
-        self.save_settings();
     }
 
     pub fn resolve_pacer_wpm(&self, mode: PacerMode) -> f64 {
@@ -779,7 +766,11 @@ impl App {
             PacerMode::Target(wpm) => wpm as f64,
             PacerMode::PersonalBest => {
                 let pb = self.history.best_wpm();
-                if pb > 0.0 { pb } else { 60.0 }
+                if pb > 0.0 {
+                    pb
+                } else {
+                    60.0
+                }
             }
         }
     }
@@ -787,7 +778,6 @@ impl App {
     pub fn set_pacer_mode(&mut self, mode: PacerMode) {
         let target_wpm = self.resolve_pacer_wpm(mode);
         self.ghost_pacer = GhostPacer::new(mode, target_wpm);
-        self.save_settings();
     }
 
     /// Answers the one-time "save my progress?" prompt and moves on to
@@ -799,7 +789,8 @@ impl App {
         self.status_message = Some(if enabled {
             "Progress tracking on — sessions will be saved locally.".to_string()
         } else {
-            "Progress tracking off — sessions won't be saved. Change this any time from the settings file.".to_string()
+            "Progress tracking off — new sessions remain in memory. Press [p] in Setup to change."
+                .to_string()
         });
     }
 
@@ -856,10 +847,53 @@ impl App {
     /// Builds fresh practice text from current settings
     /// and enters `Mode::Typing`. Called from the Setup screen (Enter) and
     /// from the Dashboard's "practice again with same settings" flow.
+    /// Rebuild adaptive statistics from completed rounds on the active layout.
+    fn training_data(&self) -> (TypingEngine, RankedBigrams) {
+        let mut engine = TypingEngine::new_with_options(self.layout, self.thumb_preference);
+        let mut bigrams: HashMap<(char, char), BigramStat> = HashMap::new();
+        let mut legacy: HashMap<Finger, (f64, usize)> = HashMap::new();
+        for session in &self.history.sessions {
+            if session.layout.is_some() && !session.matches_layout(self.layout) {
+                continue;
+            }
+            for finger in Finger::ALL {
+                let stats = engine.stats.entry(finger).or_default();
+                let key = finger.as_key();
+                stats.total_keystrokes += session.finger_keystrokes.get(key).copied().unwrap_or(0);
+                stats.total_errors += session.finger_errors.get(key).copied().unwrap_or(0);
+                if session.finger_keystrokes.is_empty() {
+                    if let Some(&accuracy) = session
+                        .finger_accuracy
+                        .get(key)
+                        .filter(|accuracy| (0.0..=100.0).contains(*accuracy))
+                    {
+                        let (sum, count) = legacy.entry(finger).or_default();
+                        *sum += accuracy;
+                        *count += 1;
+                    }
+                }
+            }
+            for record in &session.bigrams {
+                let stat = bigrams.entry((record.first, record.second)).or_default();
+                stat.total_occurrences += record.stat.total_occurrences;
+                stat.total_latency_ms += record.stat.total_latency_ms;
+                stat.error_count += record.stat.error_count;
+            }
+        }
+        engine.legacy_accuracy = legacy
+            .into_iter()
+            .map(|(finger, (sum, count))| (finger, sum / count as f64))
+            .collect();
+        bigrams.retain(|(first, second), _| {
+            first.is_ascii_alphanumeric() && second.is_ascii_alphanumeric()
+        });
+        (engine, rank_bigrams(&bigrams, 5))
+    }
+
     pub fn start_new_round(&mut self) {
-        let slowest = self.latency_engine.slowest_bigrams(5);
+        let (training, slowest) = self.training_data();
         self.target = build_target_text(
-            &self.engine,
+            &training,
             &slowest,
             self.practice_domain,
             self.rust_topic,
@@ -867,18 +901,84 @@ impl App {
             self.training_mode,
             self.round_length,
         );
-        self.typed.clear();
-        self.engine.last_char = None;
-        self.latency_engine.reset();
-        self.keyboard_state.reset_heat();
-        self.last_tick_at = Instant::now();
+        self.engine = training;
+        self.adaptive_bigrams = slowest;
+        self.initial_target_len = self.target.len();
         self.ghost_pacer.target_wpm = self.resolve_pacer_wpm(self.ghost_pacer.mode);
-        self.session_start = Instant::now();
-        self.wpm_samples.clear();
-        self.last_wpm_sample_at = Instant::now();
+        self.reset_round();
+    }
+
+    fn reset_round(&mut self) {
+        let now = Instant::now();
+        self.typed.clear();
+        self.latency_engine.reset(now);
+        self.keyboard_state.reset_heat();
+        self.session_start = now;
+        self.last_tick_at = now;
         self.mode = Mode::Typing;
         self.status_message = None;
         self.auto_advance_leading_indent();
+    }
+
+    pub fn correct_characters(&self) -> usize {
+        self.typed
+            .iter()
+            .filter(|typed| !typed.automatic && typed.is_correct())
+            .count()
+    }
+
+    pub fn current_wpm(&self) -> f64 {
+        round::wpm(
+            self.correct_characters(),
+            self.session_start.elapsed().as_secs_f64(),
+        )
+    }
+
+    pub fn ghost_position(&self) -> (usize, usize) {
+        let goal = self.ghost_pacer.ghost_char_index(
+            self.session_start.elapsed().as_secs_f64(),
+            self.target.len(),
+        );
+        let mut counted = 0;
+        let mut leading = true;
+        for (index, &ch) in self.target.iter().enumerate() {
+            if ch == '\n' {
+                leading = true;
+                continue;
+            }
+            if leading && ch == ' ' && self.practice_domain == PracticeDomain::RustCode {
+                continue;
+            }
+            leading = false;
+            if counted == goal {
+                return (index, counted);
+            }
+            counted += 1;
+        }
+        (self.target.len(), counted)
+    }
+
+    pub fn attempt_errors(&self) -> usize {
+        self.latency_engine.errors
+    }
+
+    fn deadline_reached(&mut self, now: Instant) -> bool {
+        if self.mode != Mode::Typing {
+            return true;
+        }
+        if self
+            .round_length
+            .timed_duration_secs()
+            .is_some_and(|limit| {
+                now.saturating_duration_since(self.session_start)
+                    .as_secs_f64()
+                    >= limit
+            })
+        {
+            self.finish_session(now);
+            return true;
+        }
+        false
     }
 
     /// Automatically advances past leading indentation spaces on a new line for code drills.
@@ -891,6 +991,7 @@ impl App {
                 expected: ' ',
                 actual: ' ',
                 at: Instant::now(),
+                automatic: true,
             });
         }
     }
@@ -898,6 +999,10 @@ impl App {
     /// Handles one printable character typed by the user during a typing
     /// round. Returns `true` if this keystroke completed the round.
     pub fn handle_char_input(&mut self, actual: char) -> bool {
+        let now = Instant::now();
+        if self.deadline_reached(now) {
+            return true;
+        }
         // Auto-advance past newline markers in code drills if user types the next character directly.
         // If user explicitly pressed Enter (actual == '\n'), we do not skip so it matches the expected '\n'.
         while let Some(&'\n') = self.target.get(self.typed.len()) {
@@ -908,26 +1013,34 @@ impl App {
                 expected: '\n',
                 actual: '\n',
                 at: Instant::now(),
+                automatic: true,
             });
             self.auto_advance_leading_indent();
         }
 
         let idx = self.typed.len();
         let Some(expected) = self.target.get(idx).copied() else {
-            return true; // already complete, ignore stray input
+            self.finish_session(now);
+            return true;
         };
 
         if actual != expected {
             self.keyboard_state.record_error(expected);
         }
 
-        let prev_char = if idx > 0 { self.target.get(idx - 1).copied() } else { None };
-        self.engine.record_keystroke_with_context(expected, actual, prev_char);
-        self.latency_engine.record_keystroke(expected, actual, prev_char);
+        let prev_char = if idx > 0 {
+            self.target.get(idx - 1).copied()
+        } else {
+            None
+        };
+        let finger = self.engine.finger_for_context(expected, prev_char);
+        self.latency_engine
+            .record_keystroke(expected, actual, finger, now);
         self.typed.push(TypedChar {
             expected,
             actual,
-            at: Instant::now(),
+            at: now,
+            automatic: false,
         });
 
         // If user typed Enter for a newline, auto-advance past any leading indentation on the new line
@@ -938,10 +1051,9 @@ impl App {
         if self.round_length.is_timed_sprint() {
             // Streaming replenishment: append words as user nears the end
             if self.target.len().saturating_sub(self.typed.len()) < 20 {
-                let slowest = self.latency_engine.slowest_bigrams(5);
                 let more = build_target_text(
                     &self.engine,
-                    &slowest,
+                    &self.adaptive_bigrams,
                     self.practice_domain,
                     self.rust_topic,
                     self.level,
@@ -959,7 +1071,7 @@ impl App {
             }
             false
         } else if self.typed.len() >= self.target.len() {
-            self.finish_session();
+            self.finish_session(now);
             true
         } else {
             false
@@ -975,14 +1087,15 @@ impl App {
             return;
         }
 
+        self.latency_engine.break_transition();
         // Smart Back-Skip for code drills:
         // If cursor is at the start of an indented line (preceded only by leading spaces and a newline),
         // pop all leading spaces and the newline in one go so cursor returns to end of previous line.
         if self.practice_domain == PracticeDomain::RustCode {
             if let Some(last) = self.typed.last() {
-                if last.expected == ' ' && last.actual == ' ' {
+                if last.expected == ' ' && last.automatic {
                     let mut idx = self.typed.len() - 1;
-                    while idx > 0 && self.typed[idx].expected == ' ' {
+                    while idx > 0 && self.typed[idx].automatic && self.typed[idx].expected == ' ' {
                         idx -= 1;
                     }
                     if self.typed[idx].expected == '\n' {
@@ -1008,6 +1121,7 @@ impl App {
             return;
         }
 
+        self.latency_engine.break_transition();
         // Step 1: Strip trailing spaces/newlines if user is on whitespace boundary
         while let Some(last) = self.typed.last() {
             if last.actual == ' ' || last.actual == '\n' {
@@ -1030,334 +1144,93 @@ impl App {
     /// Instantly restarts the current round from the beginning with the
     /// exact same target text (e.g. on Ctrl+R).
     pub fn restart_current_round(&mut self) {
-        self.typed.clear();
-        self.engine.last_char = None;
-        self.latency_engine.reset();
-        self.keyboard_state.reset_heat();
-        self.last_tick_at = Instant::now();
-        self.session_start = Instant::now();
-        self.wpm_samples.clear();
-        self.last_wpm_sample_at = Instant::now();
-        self.status_message = Some("Round restarted. Ready.".to_string());
+        // Keep the original prompt on sprint retries; discard streamed extensions.
+        if self.initial_target_len > 0 {
+            self.target.truncate(self.initial_target_len);
+        }
+        self.reset_round();
+        self.status_message = Some("Round restarted.".into());
     }
 
-    /// Called once per event-loop iteration regardless of whether a key was
-    /// pressed, so timing-based effects (the live WPM sparkline, the error
-    /// flash fade) keep animating even when the user pauses.
+    pub fn cancel_round(&mut self) {
+        self.typed.clear();
+        self.target.clear();
+        self.latency_engine.reset(Instant::now());
+        self.mode = Mode::Setup;
+        self.status_message = Some("Round canceled.".into());
+    }
+
     pub fn tick(&mut self) {
         if self.mode != Mode::Typing {
             return;
         }
-
         let now = Instant::now();
-        let dt = now.duration_since(self.last_tick_at).as_secs_f64();
+        self.keyboard_state
+            .decay(now.duration_since(self.last_tick_at).as_secs_f64());
         self.last_tick_at = now;
-        self.keyboard_state.decay(dt);
-
-        if let Some(limit) = self.round_length.timed_duration_secs() {
-            let elapsed = self.session_start.elapsed().as_secs_f64();
-            if elapsed >= limit {
-                self.finish_session();
-                return;
-            }
-        }
-
-        if self.last_wpm_sample_at.elapsed() >= Duration::from_secs(1) {
-            self.last_wpm_sample_at = Instant::now();
-            let elapsed_minutes = self.session_start.elapsed().as_secs_f64() / 60.0;
-            let wpm = if elapsed_minutes > 0.0 {
-                (self.typed.len() as f64 / 5.0) / elapsed_minutes
-            } else {
-                0.0
-            };
-            if self.wpm_samples.len() >= WPM_SAMPLE_CAPACITY {
-                self.wpm_samples.pop_front();
-            }
-            self.wpm_samples.push_back(wpm.round().max(0.0) as u64);
-        }
+        self.deadline_reached(now);
     }
 
-    /// Finalizes the current round: computes WPM, snapshots per-finger
-    /// accuracy, appends it to history, and persists to disk.
-    fn finish_session(&mut self) {
-        let elapsed_secs = if let Some(limit) = self.round_length.timed_duration_secs() {
-            limit.min(self.session_start.elapsed().as_secs_f64())
-        } else {
-            self.session_start.elapsed().as_secs_f64()
-        };
-        let elapsed_minutes = elapsed_secs / 60.0;
-        let words_typed = if self.round_length.is_timed_sprint() {
-            self.typed.len() as f64 / 5.0
-        } else {
-            self.target.len() as f64 / 5.0
-        };
-        let wpm = if elapsed_minutes > 0.0 {
-            words_typed / elapsed_minutes
-        } else {
-            0.0
-        };
-
-        let total_keystrokes = self.typed.len() as u64;
-        let correct_keystrokes = self.typed.iter().filter(|t| t.is_correct()).count() as u64;
-        let errors = total_keystrokes.saturating_sub(correct_keystrokes);
-        let overall_accuracy = if total_keystrokes > 0 {
-            (correct_keystrokes as f64 / total_keystrokes as f64) * 100.0
-        } else {
-            100.0
-        };
-
-        self.last_session_wpm = wpm;
-        self.last_session_errors = errors;
-
-        // Build Keystroke Velocity timeline and error scatter points for instant debrief
-        let mut velocity_timeline = Vec::new();
-        if !self.typed.is_empty() {
-            velocity_timeline.push((0.0, 0.0));
-            for (i, t) in self.typed.iter().enumerate() {
-                let t_secs = t.at.duration_since(self.session_start).as_secs_f64();
-                let start_idx = i.saturating_sub(4);
-                let count = i - start_idx + 1;
-                let window_dt = t.at.duration_since(self.typed[start_idx].at).as_secs_f64();
-                let inst_wpm = if window_dt > 0.05 {
-                    (count as f64 / 5.0) / (window_dt / 60.0)
-                } else if t_secs > 0.05 {
-                    ((i + 1) as f64 / 5.0) / (t_secs / 60.0)
-                } else {
-                    0.0
-                };
-                velocity_timeline.push((t_secs, inst_wpm.min(250.0)));
-            }
-        }
-
-        let error_points: Vec<(f64, f64)> = self
-            .typed
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| !t.is_correct())
-            .map(|(i, t)| {
-                let t_secs = t.at.duration_since(self.session_start).as_secs_f64();
-                let wpm_at = velocity_timeline.get(i + 1).map(|p| p.1).unwrap_or(0.0);
-                (t_secs, wpm_at)
-            })
-            .collect();
-
-        let raw_wpm = if elapsed_minutes > 0.0 {
-            (total_keystrokes as f64 / 5.0) / elapsed_minutes
-        } else {
-            0.0
-        };
-
-        let slowest_bigrams = self.latency_engine.slowest_bigrams(5);
-
-        let mut mistake_counts: std::collections::HashMap<(char, char), u64> = std::collections::HashMap::new();
-        for t in &self.typed {
-            if !t.is_correct() {
-                *mistake_counts.entry((t.expected, t.actual)).or_insert(0) += 1;
-            }
-        }
-        let mut mistake_vec: Vec<((char, char), u64)> = mistake_counts.into_iter().collect();
-        mistake_vec.sort_by_key(|a| std::cmp::Reverse(a.1));
-
-        if self.track_progress == Some(true) {
-            use std::collections::HashMap;
-
-            let mut finger_keystrokes: HashMap<String, u64> = HashMap::new();
-            let mut finger_errors: HashMap<String, u64> = HashMap::new();
-
-            for (i, t) in self.typed.iter().enumerate() {
-                let prev = if i > 0 { self.typed.get(i - 1).map(|p| p.expected) } else { None };
-                if let Some(finger) = self.engine.finger_for_context(t.expected, prev) {
-                    let key = finger.as_key().to_string();
-                    *finger_keystrokes.entry(key.clone()).or_insert(0) += 1;
-                    if !t.is_correct() {
-                        *finger_errors.entry(key.clone()).or_insert(0) += 1;
-                    }
-                }
-            }
-
-            let mut finger_accuracy: HashMap<String, f64> = HashMap::new();
-            for finger in Finger::ALL {
-                let key = finger.as_key().to_string();
-                let total = *finger_keystrokes.get(&key).unwrap_or(&0);
-                let errs = *finger_errors.get(&key).unwrap_or(&0);
-                let acc = if total > 0 {
-                    ((total - errs) as f64 / total as f64) * 100.0
-                } else {
-                    100.0
-                };
-                finger_accuracy.insert(key, acc);
-            }
-
-            let top_mistakes_str = mistake_vec
-                .iter()
-                .take(10)
-                .map(|((exp, act), cnt)| format!("{exp}->{act}:{cnt}"))
-                .collect::<Vec<_>>()
-                .join(";");
-
-            let snapshot = SessionSnapshot {
-                timestamp: persistence::current_unix_timestamp(),
-                wpm,
-                finger_accuracy,
-                session_duration_secs: Some((elapsed_secs * 10.0).round() / 10.0),
-                level: Some(match self.level {
-                    Level::Beginner => "Beginner".to_string(),
-                    Level::Intermediate => "Intermediate".to_string(),
-                    Level::Advanced => "Advanced".to_string(),
-                }),
-                training_mode: Some(match self.practice_domain {
-                    PracticeDomain::RustCode => format!("Rust: {}", self.rust_topic.short_name()),
-                    PracticeDomain::NaturalLanguage => match self.training_mode {
-                        TrainingMode::FocusWeakest => "Targeted".to_string(),
-                        TrainingMode::Random => "Random".to_string(),
-                        TrainingMode::BigramLadder => "Bigram Ladder".to_string(),
-                        TrainingMode::CodeMode => "Code Syntax".to_string(),
-                    },
-                }),
-                round_length: Some(match self.round_length {
-                    RoundLength::Burst5 => "Burst".to_string(),
-                    RoundLength::Words10 => "10 words".to_string(),
-                    RoundLength::Words15 => "15 words".to_string(),
-                    RoundLength::Words20 => "20 words".to_string(),
-                    RoundLength::Words30 => "30 words".to_string(),
-                    RoundLength::Words40 => "40 words".to_string(),
-                    RoundLength::Words50 => "50 words".to_string(),
-                    RoundLength::Words60 => "60 words".to_string(),
-                    RoundLength::Sprint15 => "Sprint 15s".to_string(),
-                    RoundLength::Sprint30 => "Sprint 30s".to_string(),
-                    RoundLength::Sprint60 => "Sprint 60s".to_string(),
-                }),
-                overall_accuracy: Some((overall_accuracy * 100.0).round() / 100.0),
-                total_keystrokes: Some(total_keystrokes),
-                correct_keystrokes: Some(correct_keystrokes),
-                error_count: Some(errors),
-                finger_keystrokes,
-                finger_errors,
-                top_mistakes: if top_mistakes_str.is_empty() { None } else { Some(top_mistakes_str) },
-                avg_iki_ms: Some((self.latency_engine.avg_iki_ms() * 10.0).round() / 10.0),
-                consistency_pct: Some((self.latency_engine.cadence.consistency_pct() * 10.0).round() / 10.0),
-            };
-
-            self.history.push(snapshot);
-
-            let save_status = match persistence::save_history(&self.history_path, &self.history) {
-                Ok(()) => format!("Session saved to {}", self.history_path.display()),
-                Err(e) => format!("Failed to save history: {}", e),
-            };
-            self.status_message = Some(save_status);
-        } else {
-            self.status_message =
-                Some("Session complete. Progress tracking is off, so it wasn't saved.".to_string());
-        }
-
-        if self.ghost_pacer.is_active() && self.ghost_pacer.target_wpm > 0.0 {
-            if overall_accuracy >= 96.0 && wpm >= self.ghost_pacer.target_wpm {
-                self.ghost_pacer.target_wpm += 5.0;
-                self.status_message = Some(format!(
-                    "Sprint Target raised to {:.0} WPM! Outstanding burst.",
-                    self.ghost_pacer.target_wpm
+    pub fn save_pending(&mut self) {
+        while let Some(session) = self.pending_sessions.front() {
+            if let Err(error) = persistence::append_session(&self.history_path, session) {
+                self.history_error = Some(format!(
+                    "{} round(s) unsaved: {error}. [s] Retry save",
+                    self.pending_sessions.len()
                 ));
-            } else if overall_accuracy < 90.0 {
-                self.status_message = Some("Focus on clean execution (≥90% accuracy) before speed.".to_string());
+                return;
+            }
+            self.pending_sessions.pop_front();
+        }
+        self.history_error = None;
+    }
+
+    fn finish_session(&mut self, now: Instant) {
+        if self.mode != Mode::Typing {
+            return;
+        }
+        let elapsed = now
+            .saturating_duration_since(self.session_start)
+            .as_secs_f64();
+        let duration = self
+            .round_length
+            .timed_duration_secs()
+            .map_or(elapsed, |limit| elapsed.min(limit));
+        let (summary, snapshot) = round::measure(self, duration);
+        self.status_message = Some(if summary.total_keystrokes == 0 {
+            "No input recorded. Start another round when ready.".into()
+        } else if self.track_progress == Some(true) {
+            self.pending_sessions.push_back(snapshot.clone());
+            self.save_pending();
+            if self.history_error.is_some() {
+                "Round retained in memory.".into()
+            } else {
+                "Round saved locally.".into()
+            }
+        } else {
+            "Round kept in memory (tracking off).".into()
+        });
+        if summary.total_keystrokes > 0 {
+            self.history.push(snapshot);
+        }
+        if let PacerMode::Target(target) = self.ghost_pacer.mode {
+            if summary.accuracy_pct.is_some_and(|acc| acc >= 96.0)
+                && summary.net_wpm >= target as f64
+            {
+                let next = target.saturating_add(5);
+                self.ghost_pacer = GhostPacer::new(PacerMode::Target(next), next as f64);
+                self.save_settings();
+                self.status_message = Some(format!("Target raised to {next} WPM!"));
             }
         }
-
-        self.last_round_summary = Some(RoundSummary {
-            net_wpm: wpm,
-            raw_wpm,
-            accuracy_pct: overall_accuracy,
-            consistency_pct: self.latency_engine.cadence.consistency_pct(),
-            duration_secs: elapsed_secs,
-            total_keystrokes,
-            errors,
-            velocity_timeline,
-            error_points,
-            slowest_bigrams,
-            mistake_counts: mistake_vec,
-            target_text: self.target.clone(),
-        });
-
+        self.last_round_summary = Some(summary);
+        // The debrief retains bounded chart samples and aggregates. Release
+        // per-attempt storage as soon as the round is scored.
+        self.latency_engine.reset(now);
         self.mode = Mode::Debrief;
     }
 
     // ---- Dashboard ----------------------------------------------------
-
-    /// All ten fingers, sorted worst-accuracy-first. Both the sidebar list
-    /// and `selected_finger` walk this same order so "the finger currently
-    /// highlighted" always matches "the row currently drawn as selected".
-    #[allow(dead_code)]
-    pub fn finger_display_order(&self) -> Vec<Finger> {
-        let mut fingers = Finger::ALL.to_vec();
-        fingers.sort_by(|a, b| {
-            let acc_a = self
-                .engine
-                .stats
-                .get(a)
-                .map(|s| s.accuracy_pct())
-                .unwrap_or(100.0);
-            let acc_b = self
-                .engine
-                .stats
-                .get(b)
-                .map(|s| s.accuracy_pct())
-                .unwrap_or(100.0);
-            acc_a
-                .partial_cmp(&acc_b)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        fingers
-    }
-
-    #[allow(dead_code)]
-    pub fn selected_finger(&self) -> Finger {
-        let order = self.finger_display_order();
-        let idx = self
-            .finger_list_state
-            .selected()
-            .unwrap_or(0)
-            .min(order.len().saturating_sub(1));
-        order[idx]
-    }
-
-    pub fn select_next_finger(&mut self) {
-        let len = Finger::ALL.len();
-        let idx = self.finger_list_state.selected().unwrap_or(0);
-        self.finger_list_state.select(Some((idx + 1) % len));
-    }
-
-    pub fn select_prev_finger(&mut self) {
-        let len = Finger::ALL.len();
-        let idx = self.finger_list_state.selected().unwrap_or(0);
-        self.finger_list_state.select(Some((idx + len - 1) % len));
-    }
-
-    /// Handles a left-click at terminal coordinates `(col, row)` while the
-    /// Dashboard is showing. If the click landed inside the finger
-    /// sidebar's list rows (i.e. inside `sidebar_area`, excluding its
-    /// rounded border), selects whichever finger is drawn at that row —
-    /// the mouse equivalent of pressing Up/Down until it's highlighted.
-    /// Clicks outside the sidebar (or before it's ever been drawn) are
-    /// silently ignored.
-    pub fn handle_sidebar_click(&mut self, col: u16, row: u16) {
-        let area = self.sidebar_area;
-        if area.width < 2 || area.height < 2 {
-            return; // never drawn, or too small to have any inner rows
-        }
-        // `theme::block` draws a one-cell rounded border on every side, so
-        // the list's actual rows start one cell in from the block's edge.
-        let inner_x0 = area.x + 1;
-        let inner_x1 = area.x + area.width - 1;
-        let inner_y0 = area.y + 1;
-        let inner_y1 = area.y + area.height - 1;
-        if col < inner_x0 || col >= inner_x1 || row < inner_y0 || row >= inner_y1 {
-            return;
-        }
-        let row_in_list = (row - inner_y0) as usize;
-        let idx = self.finger_list_state.offset() + row_in_list;
-        if idx < Finger::ALL.len() {
-            self.finger_list_state.select(Some(idx));
-        }
-    }
 
     pub fn cycle_dashboard_tab(&mut self) {
         self.dashboard_tab = self.dashboard_tab.next();
@@ -1373,40 +1246,56 @@ impl App {
 
     pub fn cycle_time_filter(&mut self) {
         self.time_filter = self.time_filter.next();
+        self.history_first();
     }
 
     pub fn cycle_level_filter(&mut self) {
         self.level_filter = self.level_filter.next();
+        self.history_first();
     }
 
     pub fn cycle_mode_filter(&mut self) {
         self.mode_filter = self.mode_filter.next();
+        self.history_first();
     }
 
     pub fn cycle_heatmap_mode(&mut self) {
         self.heatmap_mode = self.heatmap_mode.next();
     }
 
+    pub fn heatmap_layout(&self) -> KeyboardLayout {
+        self.layout_filter.unwrap_or(self.layout)
+    }
+
+    pub fn cycle_layout_filter(&mut self) {
+        self.layout_filter = match self.layout_filter {
+            None => Some(KeyboardLayout::Qwerty),
+            Some(KeyboardLayout::Dvorak) => None,
+            Some(layout) => Some(layout.next()),
+        };
+        self.selected_heatmap_key = heatmap_rows(self.heatmap_layout())[1][0];
+        self.history_first();
+    }
+
     pub fn move_heatmap_selection(&mut self, row_delta: i32, col_delta: i32) {
-        let key = self.selected_heatmap_key;
-        let mut cur_row = 1;
-        let mut cur_col = 2; // default to 'e' in row 1
-        'outer: for (r_idx, row) in HEATMAP_KEYS.iter().enumerate() {
-            for (c_idx, &c) in row.iter().enumerate() {
-                if c == key {
-                    cur_row = r_idx;
-                    cur_col = c_idx;
-                    break 'outer;
-                }
-            }
-        }
-
-        let num_rows = HEATMAP_KEYS.len() as i32;
-        let new_row = (cur_row as i32 + row_delta).rem_euclid(num_rows) as usize;
-        let row_len = HEATMAP_KEYS[new_row].len() as i32;
-        let new_col = (cur_col as i32 + col_delta).rem_euclid(row_len) as usize;
-
-        self.selected_heatmap_key = HEATMAP_KEYS[new_row][new_col];
+        let rows = heatmap_rows(self.heatmap_layout());
+        let (row, col) = rows
+            .iter()
+            .enumerate()
+            .find_map(|(row, keys)| {
+                keys.iter()
+                    .position(|&key| key == self.selected_heatmap_key)
+                    .map(|col| (row, col))
+            })
+            .unwrap_or((1, 0));
+        let next_row = (row as i32 + row_delta).rem_euclid(rows.len() as i32) as usize;
+        let row_len = rows[next_row].len();
+        let next_col = if row_delta != 0 {
+            col.min(row_len - 1)
+        } else {
+            (col as i32 + col_delta).rem_euclid(row_len as i32) as usize
+        };
+        self.selected_heatmap_key = rows[next_row][next_col];
     }
 
     pub fn history_next(&mut self, max: usize) {
@@ -1484,12 +1373,20 @@ impl App {
                 LevelFilter::Intermediate => s.level.as_deref() == Some("Intermediate"),
                 LevelFilter::Advanced => s.level.as_deref() == Some("Advanced"),
             })
+            .filter(|s| {
+                self.layout_filter
+                    .is_none_or(|layout| s.matches_layout(layout))
+            })
             .filter(|s| match self.mode_filter {
                 ModeFilter::All => true,
                 ModeFilter::Targeted => s.training_mode.as_deref() == Some("Targeted"),
                 ModeFilter::Random => s.training_mode.as_deref() == Some("Random"),
                 ModeFilter::BigramLadder => s.training_mode.as_deref() == Some("Bigram Ladder"),
-                ModeFilter::RustCode => s.training_mode.as_deref().map_or(false, |m| m.starts_with("Rust:")),
+                ModeFilter::CodeSyntax => s.training_mode.as_deref() == Some("Code Syntax"),
+                ModeFilter::RustCode => s
+                    .training_mode
+                    .as_deref()
+                    .is_some_and(|m| m.starts_with("Rust:")),
             })
             .collect()
     }
@@ -1502,9 +1399,10 @@ impl App {
             return FilteredSummary {
                 count: 0,
                 total_count,
+                legacy_count: 0,
                 avg_wpm: 0.0,
                 peak_wpm: 0.0,
-                avg_accuracy: 0.0,
+                avg_accuracy: None,
                 total_keystrokes: 0,
                 total_errors: 0,
                 streak_90: 0,
@@ -1512,13 +1410,19 @@ impl App {
         }
         let sum_wpm: f64 = filtered.iter().map(|s| s.wpm).sum();
         let peak_wpm = filtered.iter().map(|s| s.wpm).fold(0.0_f64, f64::max);
-        let sum_acc: f64 = filtered.iter().map(|s| s.overall_accuracy.unwrap_or(0.0)).sum();
-        let total_keystrokes: u64 = filtered.iter().map(|s| s.total_keystrokes.unwrap_or(0)).sum();
+        let (sum_acc, accuracy_count) = filtered
+            .iter()
+            .filter_map(|s| s.accuracy())
+            .fold((0.0, 0), |(sum, n), acc| (sum + acc, n + 1));
+        let total_keystrokes: u64 = filtered
+            .iter()
+            .map(|s| s.total_keystrokes.unwrap_or(0))
+            .sum();
         let total_errors: u64 = filtered.iter().map(|s| s.error_count.unwrap_or(0)).sum();
 
         let mut streak_90 = 0;
         for s in filtered.iter().rev() {
-            if s.overall_accuracy.unwrap_or(0.0) >= 90.0 {
+            if s.accuracy().is_some_and(|acc| acc >= 90.0) {
                 streak_90 += 1;
             } else {
                 break;
@@ -1528,9 +1432,13 @@ impl App {
         FilteredSummary {
             count,
             total_count,
+            legacy_count: filtered
+                .iter()
+                .filter(|session| session.id.is_none())
+                .count(),
             avg_wpm: sum_wpm / count as f64,
             peak_wpm,
-            avg_accuracy: sum_acc / count as f64,
+            avg_accuracy: (accuracy_count > 0).then(|| sum_acc / accuracy_count as f64),
             total_keystrokes,
             total_errors,
             streak_90,
@@ -1570,19 +1478,18 @@ fn build_target_text(
             TrainingMode::BigramLadder => {
                 crate::drills::bigrams::generate_bigram_drill(slowest_bigrams, level, round_length)
             }
-            TrainingMode::CodeMode => {
-                crate::drills::code::generate_code_drill(level, round_length)
-            }
+            TrainingMode::CodeMode => crate::drills::code::generate_code_drill(level, round_length),
             TrainingMode::FocusWeakest => {
                 let target_finger = engine.get_most_faulty_finger().map(|(f, _)| f);
                 let word_count = round_length.word_count();
                 match level {
                     Level::Beginner => {
-                        let text = generator::generate_for_finger(engine, target_finger, word_count);
+                        let text =
+                            generator::generate_for_finger(engine, target_finger, word_count);
                         text.chars().collect()
                     }
                     Level::Intermediate | Level::Advanced => match target_finger {
-                        Some(f) => paragraphs::pick_for_finger(f, level, word_count),
+                        Some(f) => paragraphs::pick_for_layout(f, engine, level, word_count),
                         None => paragraphs::pick_random(level, word_count),
                     },
                 }
@@ -1609,13 +1516,14 @@ mod tests {
 
     #[test]
     fn test_handle_delete_word() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         let chars = "hello world ";
         for c in chars.chars() {
             app.typed.push(TypedChar {
                 expected: c,
                 actual: c,
                 at: Instant::now(),
+                automatic: false,
             });
         }
         assert_eq!(app.typed.len(), 12);
@@ -1631,20 +1539,19 @@ mod tests {
 
     #[test]
     fn test_restart_current_round() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.target = vec!['a', 'b', 'c'];
         app.typed.push(TypedChar {
             expected: 'a',
             actual: 'a',
             at: Instant::now(),
+            automatic: false,
         });
-        app.wpm_samples.push_back(60);
 
         app.restart_current_round();
         assert!(app.typed.is_empty());
-        assert!(app.wpm_samples.is_empty());
         assert_eq!(app.target, vec!['a', 'b', 'c']);
-        assert_eq!(app.status_message.as_deref(), Some("Round restarted. Ready."));
+        assert_eq!(app.status_message.as_deref(), Some("Round restarted."));
     }
 
     #[test]
@@ -1684,8 +1591,9 @@ mod tests {
 
     #[test]
     fn test_timed_sprint_streaming_replenishment() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.round_length = RoundLength::Sprint15;
+        app.start_new_round();
         app.target = "short initial line".chars().collect();
         let initial_len = app.target.len();
 
@@ -1700,7 +1608,7 @@ mod tests {
 
     #[test]
     fn test_debrief_summary_generation() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.round_length = RoundLength::Words10;
         app.target = vec!['c', 'a', 't'];
         app.start_new_round();
@@ -1711,7 +1619,10 @@ mod tests {
         app.handle_char_input('t');
 
         assert_eq!(app.mode, Mode::Debrief);
-        let summary = app.last_round_summary.as_ref().expect("summary should be populated");
+        let summary = app
+            .last_round_summary
+            .as_ref()
+            .expect("summary should be populated");
         assert_eq!(summary.total_keystrokes, 3);
         assert_eq!(summary.errors, 1);
         assert!(!summary.velocity_timeline.is_empty());
@@ -1720,7 +1631,7 @@ mod tests {
 
     #[test]
     fn test_dashboard_tab_and_filter_cycling() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         assert_eq!(app.dashboard_tab, DashboardTab::Trends);
         app.cycle_dashboard_tab();
         assert_eq!(app.dashboard_tab, DashboardTab::KeyboardHeatmap);
@@ -1759,7 +1670,7 @@ mod tests {
 
     #[test]
     fn test_filtered_sessions_and_summary() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.history.sessions.clear();
         let now = crate::persistence::current_unix_timestamp();
 
@@ -1780,6 +1691,7 @@ mod tests {
             top_mistakes: None,
             avg_iki_ms: Some(150.0),
             consistency_pct: Some(88.0),
+            ..SessionSnapshot::default()
         };
 
         let s2 = SessionSnapshot {
@@ -1799,6 +1711,7 @@ mod tests {
             top_mistakes: None,
             avg_iki_ms: Some(130.0),
             consistency_pct: Some(94.0),
+            ..SessionSnapshot::default()
         };
 
         app.history.push(s1);
@@ -1828,7 +1741,7 @@ mod tests {
 
     #[test]
     fn test_heatmap_and_history_navigation() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.selected_heatmap_key = 'e';
 
         // Move right from 'e' in row 1 -> 'r'
@@ -1852,7 +1765,7 @@ mod tests {
 
     #[test]
     fn test_setup_field_navigation_and_domain_cycling() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.setup_focus = SetupField::Domain;
 
         // Verify focus navigation
@@ -1903,7 +1816,7 @@ mod tests {
 
     #[test]
     fn test_rust_drill_generation_in_app() {
-        let app = App::new();
+        let app = App::new_test();
         let slowest: Vec<((char, char), f64)> = vec![];
 
         for topic in RustTopic::ALL {
@@ -1917,17 +1830,32 @@ mod tests {
                     TrainingMode::FocusWeakest,
                     RoundLength::Words15,
                 );
-                assert!(!target.is_empty(), "Failed target generation for {:?} at {:?}", topic, level);
+                assert!(
+                    !target.is_empty(),
+                    "Failed target generation for {:?} at {:?}",
+                    topic,
+                    level
+                );
                 let text: String = target.into_iter().collect();
-                assert!(text.contains(';') || text.contains('{') || text.contains('(') || text.contains(':') || text.contains('&') || text.contains('='),
-                    "Target for {:?} ({:?}) should contain code syntax: {}", topic, level, text);
+                assert!(
+                    text.contains(';')
+                        || text.contains('{')
+                        || text.contains('(')
+                        || text.contains(':')
+                        || text.contains('&')
+                        || text.contains('='),
+                    "Target for {:?} ({:?}) should contain code syntax: {}",
+                    topic,
+                    level,
+                    text
+                );
             }
         }
     }
 
     #[test]
     fn test_mode_filter_rust_code() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.history.sessions.clear();
         let now = crate::persistence::current_unix_timestamp();
 
@@ -1948,6 +1876,7 @@ mod tests {
             top_mistakes: None,
             avg_iki_ms: Some(140.0),
             consistency_pct: Some(90.0),
+            ..SessionSnapshot::default()
         };
 
         let nl_session = SessionSnapshot {
@@ -1967,6 +1896,7 @@ mod tests {
             top_mistakes: None,
             avg_iki_ms: Some(120.0),
             consistency_pct: Some(92.0),
+            ..SessionSnapshot::default()
         };
 
         app.history.push(rust_session);
@@ -1975,17 +1905,23 @@ mod tests {
         app.mode_filter = ModeFilter::RustCode;
         let filtered = app.filtered_sessions();
         assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].training_mode.as_deref(), Some("Rust: Ownership & Lifetimes"));
+        assert_eq!(
+            filtered[0].training_mode.as_deref(),
+            Some("Rust: Ownership & Lifetimes")
+        );
 
         app.mode_filter = ModeFilter::Targeted;
         let filtered_targeted = app.filtered_sessions();
         assert_eq!(filtered_targeted.len(), 1);
-        assert_eq!(filtered_targeted[0].training_mode.as_deref(), Some("Targeted"));
+        assert_eq!(
+            filtered_targeted[0].training_mode.as_deref(),
+            Some("Targeted")
+        );
     }
 
     #[test]
     fn test_newline_auto_advance_and_explicit_enter() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.round_length = RoundLength::Words10;
         app.target = vec!['a', ';', '\n', 'b', ';'];
         app.start_new_round();
@@ -2004,7 +1940,7 @@ mod tests {
         assert_eq!(app.typed[3].actual, 'b');
 
         // Test 2: Explicit Enter press
-        let mut app2 = App::new();
+        let mut app2 = App::new_test();
         app2.round_length = RoundLength::Words10;
         app2.target = vec!['x', '\n', 'y'];
         app2.start_new_round();
@@ -2024,13 +1960,14 @@ mod tests {
 
     #[test]
     fn test_handle_delete_word_across_newlines() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         let chars = "let a = 1;\nlet b = 2;";
         for c in chars.chars() {
             app.typed.push(TypedChar {
                 expected: c,
                 actual: c,
                 at: Instant::now(),
+                automatic: false,
             });
         }
         // First delete word should delete "2;"
@@ -2061,7 +1998,7 @@ mod tests {
 
     #[test]
     fn test_rust_drill_contains_newlines_between_statements() {
-        let app = App::new();
+        let app = App::new_test();
         let slowest: Vec<((char, char), f64)> = vec![];
         let target = build_target_text(
             &app.engine,
@@ -2073,14 +2010,22 @@ mod tests {
             RoundLength::Words20,
         );
         let text: String = target.into_iter().collect();
-        assert!(text.contains('\n'), "Generated Rust drill must contain newlines between statements: {}", text);
+        assert!(
+            text.contains('\n'),
+            "Generated Rust drill must contain newlines between statements: {}",
+            text
+        );
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines.len() >= 2, "Expected multiple lines in Rust drill, got {}", lines.len());
+        assert!(
+            lines.len() >= 2,
+            "Expected multiple lines in Rust drill, got {}",
+            lines.len()
+        );
     }
 
     #[test]
     fn test_auto_advance_leading_indent_and_smart_backspace() {
-        let mut app = App::new();
+        let mut app = App::new_test();
         app.practice_domain = PracticeDomain::RustCode;
         app.round_length = RoundLength::Words10;
         // Target: "{\n    x;\n}"
@@ -2131,7 +2076,7 @@ mod tests {
 
     #[test]
     fn test_rust_drill_has_four_space_indentation() {
-        let app = App::new();
+        let app = App::new_test();
         let slowest: Vec<((char, char), f64)> = vec![];
         let target = build_target_text(
             &app.engine,
@@ -2143,6 +2088,193 @@ mod tests {
             RoundLength::Words30,
         );
         let text: String = target.into_iter().collect();
-        assert!(text.contains("\n    "), "Rust code drills must contain 4-space indented blocks: {}", text);
+        assert!(
+            text.contains("\n    "),
+            "Rust code drills must contain 4-space indented blocks: {}",
+            text
+        );
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::{
+        engine::latency::TransitionClass, persistence::test_support::TestDir,
+        ui::keyboard_heatmap::aggregate_key_stats,
+    };
+
+    fn practice(text: &str, domain: PracticeDomain) -> App {
+        let mut app = App::new_test();
+        app.practice_domain = domain;
+        app.round_length = RoundLength::Words10;
+        app.start_new_round();
+        app.target = text.chars().collect();
+        app.initial_target_len = app.target.len();
+        let start = Instant::now() - Duration::from_secs(10);
+        app.session_start = start;
+        app.latency_engine.reset(start);
+        app
+    }
+
+    #[test]
+    fn net_speed_and_corrected_attempts_are_consistent() {
+        let mut app = practice("abcde", PracticeDomain::NaturalLanguage);
+        for _ in 0..5 {
+            app.handle_char_input('x');
+        }
+        let summary = app.last_round_summary.as_ref().unwrap();
+        assert_eq!(summary.net_wpm, 0.0);
+        assert!(summary.raw_wpm > 0.0);
+        assert_eq!(summary.accuracy_pct, Some(0.0));
+        let mut app = practice("ab", PracticeDomain::NaturalLanguage);
+        app.handle_char_input('x');
+        app.handle_backspace();
+        app.handle_char_input('a');
+        app.handle_char_input('b');
+        let summary = app.last_round_summary.as_ref().unwrap();
+        assert_eq!(summary.total_keystrokes, 3);
+        assert_eq!(summary.errors, 1);
+        assert!((summary.accuracy_pct.unwrap() - 200.0 / 3.0).abs() < 0.001);
+        assert_eq!(summary.error_points.len(), 1);
+        assert!(summary.raw_wpm > summary.net_wpm);
+        assert_eq!(
+            app.history.sessions[0].finger_errors[Finger::LeftPinky.as_key()],
+            1
+        );
+        let aggregate = aggregate_key_stats(&app);
+        assert_eq!((aggregate[&'a'].keystrokes, aggregate[&'a'].errors), (2, 1));
+    }
+
+    #[test]
+    fn autofill_has_no_physical_strokes() {
+        let mut app = practice("a\n    b", PracticeDomain::RustCode);
+        app.handle_char_input('a');
+        app.handle_char_input('b');
+        let summary = app.last_round_summary.as_ref().unwrap();
+        assert_eq!(app.typed.len(), 7);
+        assert_eq!(summary.total_keystrokes, 2);
+        assert_eq!(summary.net_wpm, summary.raw_wpm);
+        assert_eq!(app.history.sessions[0].key_stats.len(), 2);
+    }
+
+    #[test]
+    fn deadline_rejects_late_input_and_idle_sprint_is_unmeasured() {
+        let mut app = practice("abc", PracticeDomain::NaturalLanguage);
+        app.round_length = RoundLength::Sprint15;
+        app.session_start = Instant::now() - Duration::from_secs(16);
+        app.handle_char_input('a');
+        let summary = app.last_round_summary.as_ref().unwrap();
+        assert_eq!(summary.duration_secs, 15.0);
+        assert_eq!(summary.total_keystrokes, 0);
+        assert_eq!(summary.accuracy_pct, None);
+        assert_eq!(summary.consistency_pct, None);
+        assert!(app.history.sessions.is_empty());
+        app.tick();
+        assert!(app.history.sessions.is_empty());
+    }
+
+    #[test]
+    fn successful_pacer_progression_survives_round_and_launch() {
+        let dir = TestDir::new();
+        let mut app = practice("abcde", PracticeDomain::NaturalLanguage);
+        let start = Instant::now() - Duration::from_millis(500);
+        app.session_start = start;
+        app.latency_engine.reset(start);
+        app.settings_path = Some(dir.join("settings.json"));
+        app.set_pacer_mode(PacerMode::Target(40));
+        for c in "abcde".chars() {
+            app.handle_char_input(c);
+        }
+        assert_eq!(app.ghost_pacer.mode, PacerMode::Target(45));
+        app.start_new_round();
+        assert_eq!(app.ghost_pacer.target_wpm, 45.0);
+        assert_eq!(
+            persistence::load_settings(app.settings_path.as_ref().unwrap())
+                .unwrap()
+                .pacer_mode,
+            Some(PacerMode::Target(45))
+        );
+    }
+
+    #[test]
+    fn saved_heatmap_and_adaptive_data_survive_reopening() {
+        let dir = TestDir::new();
+        let mut app = practice("athth;", PracticeDomain::NaturalLanguage);
+        app.training_mode = TrainingMode::CodeMode;
+        app.track_progress = Some(true);
+        app.history_path = dir.join("history.json");
+        for c in "xthth:".chars() {
+            app.handle_char_input(c);
+        }
+        let stats = aggregate_key_stats(&app);
+        assert_eq!(stats[&';'].substitutions[&':'], 1);
+        assert_eq!(stats[&'t'].keystrokes, 2);
+        assert_eq!(stats[&'a'].errors, 1);
+        assert!(app.history.sessions[0]
+            .transitions
+            .contains_key(&TransitionClass::AlternatingHands));
+        let mut reopened = App::new_test();
+        reopened.history = persistence::load_history(&app.history_path).history;
+        let stats = aggregate_key_stats(&reopened);
+        assert_eq!(stats[&';'].substitutions[&':'], 1);
+        assert_eq!(stats[&'t'].keystrokes, 2);
+        let (engine, slowest) = reopened.training_data();
+        assert!(engine.get_most_faulty_finger().is_some());
+        assert!(slowest.iter().any(|(pair, _)| *pair == ('t', 'h')));
+        reopened.mode_filter = ModeFilter::CodeSyntax;
+        assert_eq!(reopened.filtered_sessions().len(), 1);
+        reopened.mode_filter = ModeFilter::Targeted;
+        assert!(aggregate_key_stats(&reopened).is_empty());
+        reopened.mode_filter = ModeFilter::All;
+        reopened.layout_filter = Some(KeyboardLayout::Dvorak);
+        assert!(aggregate_key_stats(&reopened).is_empty());
+    }
+
+    #[test]
+    fn failed_write_is_visible_and_retry_retains_round() {
+        let dir = TestDir::new();
+        let mut app = practice("abcde", PracticeDomain::NaturalLanguage);
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "file").unwrap();
+        app.track_progress = Some(true);
+        app.history_path = blocked.join("history.json");
+        app.ghost_pacer = GhostPacer::new(PacerMode::Target(1), 1.0);
+        for c in "abcde".chars() {
+            app.handle_char_input(c);
+        }
+        assert!(app.history_error.is_some());
+        assert_eq!(app.history.sessions.len(), 1);
+        app.history_path = dir.join("recovered.json");
+        app.save_pending();
+        assert!(app.history_error.is_none());
+        assert_eq!(
+            persistence::load_history(&app.history_path)
+                .history
+                .sessions
+                .len(),
+            1
+        );
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+    #[test]
+    fn accuracy_only_legacy_data_guides_targeting_without_fake_strokes() {
+        let mut app = App::new_test();
+        let snapshot = SessionSnapshot {
+            finger_accuracy: [(Finger::LeftRing.as_key().to_string(), 72.0)]
+                .into_iter()
+                .collect(),
+            ..SessionSnapshot::default()
+        };
+        app.history.push(snapshot);
+        let (engine, _) = app.training_data();
+        assert_eq!(engine.get_most_faulty_finger().unwrap().0, Finger::LeftRing);
+        assert_eq!(engine.stats[&Finger::LeftRing].total_keystrokes, 0);
+        assert_eq!(app.filtered_summary().legacy_count, 1);
+        assert_eq!(app.filtered_summary().avg_accuracy, None);
     }
 }

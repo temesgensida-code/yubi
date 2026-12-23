@@ -132,12 +132,18 @@ impl ThumbPreference {
     }
 
     pub fn next(&self) -> ThumbPreference {
-        let idx = ThumbPreference::ALL.iter().position(|t| t == self).unwrap_or(0);
+        let idx = ThumbPreference::ALL
+            .iter()
+            .position(|t| t == self)
+            .unwrap_or(0);
         ThumbPreference::ALL[(idx + 1) % ThumbPreference::ALL.len()]
     }
 
     pub fn prev(&self) -> ThumbPreference {
-        let idx = ThumbPreference::ALL.iter().position(|t| t == self).unwrap_or(0);
+        let idx = ThumbPreference::ALL
+            .iter()
+            .position(|t| t == self)
+            .unwrap_or(0);
         ThumbPreference::ALL[(idx + ThumbPreference::ALL.len() - 1) % ThumbPreference::ALL.len()]
     }
 }
@@ -182,20 +188,141 @@ impl KeyboardLayout {
         match self {
             KeyboardLayout::Qwerty => "QWERTY (Standard)",
             KeyboardLayout::Colemak => "Colemak",
-            KeyboardLayout::ColemakDh => "Colemak-DH (Ergo Mod)",
+            KeyboardLayout::ColemakDh => "Colemak-DH (Ortholinear)",
             KeyboardLayout::Dvorak => "Dvorak",
         }
     }
 
     pub fn next(&self) -> KeyboardLayout {
-        let idx = KeyboardLayout::ALL.iter().position(|l| l == self).unwrap_or(0);
+        let idx = KeyboardLayout::ALL
+            .iter()
+            .position(|l| l == self)
+            .unwrap_or(0);
         KeyboardLayout::ALL[(idx + 1) % KeyboardLayout::ALL.len()]
     }
 
     pub fn prev(&self) -> KeyboardLayout {
-        let idx = KeyboardLayout::ALL.iter().position(|l| l == self).unwrap_or(0);
+        let idx = KeyboardLayout::ALL
+            .iter()
+            .position(|l| l == self)
+            .unwrap_or(0);
         KeyboardLayout::ALL[(idx + KeyboardLayout::ALL.len() - 1) % KeyboardLayout::ALL.len()]
     }
+}
+
+/// Normalizes a character into its physical base key and whether Shift is required.
+pub fn unshift_char(c: char) -> (char, bool) {
+    if c.is_ascii_uppercase() {
+        (c.to_ascii_lowercase(), true)
+    } else {
+        match c {
+            '~' => ('`', true),
+            '!' => ('1', true),
+            '@' => ('2', true),
+            '#' => ('3', true),
+            '$' => ('4', true),
+            '%' => ('5', true),
+            '^' => ('6', true),
+            '&' => ('7', true),
+            '*' => ('8', true),
+            '(' => ('9', true),
+            ')' => ('0', true),
+            '_' => ('-', true),
+            '+' => ('=', true),
+            '{' => ('[', true),
+            '}' => (']', true),
+            '|' => ('\\', true),
+            ':' => (';', true),
+            '"' => ('\'', true),
+            '<' => (',', true),
+            '>' => ('.', true),
+            '?' => ('/', true),
+            other => (other.to_ascii_lowercase(), false),
+        }
+    }
+}
+
+/// Generates the 5 keyboard rows for the specified layout.
+pub fn layout_rows(layout: KeyboardLayout) -> [&'static [&'static str]; 5] {
+    match layout {
+        KeyboardLayout::Qwerty => [
+            &[
+                "`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "Bksp",
+            ],
+            &[
+                "Tab", "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "[", "]", "\\",
+            ],
+            &[
+                "Caps", "a", "s", "d", "f", "g", "h", "j", "k", "l", ";", "'", "Enter",
+            ],
+            &[
+                "Shift", "z", "x", "c", "v", "b", "n", "m", ",", ".", "/", "Shift",
+            ],
+            &["Ctrl", "Alt", "Space", "Alt", "Ctrl"],
+        ],
+        KeyboardLayout::Colemak => [
+            &[
+                "`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "Bksp",
+            ],
+            &[
+                "Tab", "q", "w", "f", "p", "g", "j", "l", "u", "y", ";", "[", "]", "\\",
+            ],
+            &[
+                "Caps", "a", "r", "s", "t", "d", "h", "n", "e", "i", "o", "'", "Enter",
+            ],
+            &[
+                "Shift", "z", "x", "c", "v", "b", "k", "m", ",", ".", "/", "Shift",
+            ],
+            &["Ctrl", "Alt", "Space", "Alt", "Ctrl"],
+        ],
+        KeyboardLayout::ColemakDh => [
+            &[
+                "`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "Bksp",
+            ],
+            &[
+                "Tab", "q", "w", "f", "p", "b", "j", "l", "u", "y", ";", "[", "]", "\\",
+            ],
+            &[
+                "Caps", "a", "r", "s", "t", "g", "m", "n", "e", "i", "o", "'", "Enter",
+            ],
+            &[
+                "Shift", "z", "x", "c", "d", "v", "k", "h", ",", ".", "/", "Shift",
+            ],
+            &["Ctrl", "Alt", "Space", "Alt", "Ctrl"],
+        ],
+        KeyboardLayout::Dvorak => [
+            &[
+                "`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "[", "]", "Bksp",
+            ],
+            &[
+                "Tab", "'", ",", ".", "p", "y", "f", "g", "c", "r", "l", "/", "=", "\\",
+            ],
+            &[
+                "Caps", "a", "o", "e", "u", "i", "d", "h", "t", "n", "s", "-", "Enter",
+            ],
+            &[
+                "Shift", ";", "q", "j", "k", "x", "b", "m", "w", "v", "z", "Shift",
+            ],
+            &["Ctrl", "Alt", "Space", "Alt", "Ctrl"],
+        ],
+    }
+}
+
+/// Printable keys in physical row order, plus Enter and Space.
+pub fn heatmap_rows(layout: KeyboardLayout) -> Vec<Vec<char>> {
+    layout_rows(layout)
+        .iter()
+        .map(|row| {
+            row.iter()
+                .filter_map(|key| match *key {
+                    "Space" => Some(' '),
+                    "Enter" => Some('\n'),
+                    key if key.len() == 1 => key.chars().next(),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn populate_keymap(map: &mut HashMap<char, Finger>, rows: &[(&str, Finger)]) {
@@ -345,7 +472,7 @@ pub fn build_colemak_dh_keymap() -> HashMap<char, Finger> {
         ("jl", RightIndex),
         ("u", RightMiddle),
         ("y", RightRing),
-        ("'[]\\", RightPinky),
+        (";[]\\", RightPinky),
         ("a", LeftPinky),
         ("r", LeftRing),
         ("s", LeftMiddle),
@@ -353,7 +480,7 @@ pub fn build_colemak_dh_keymap() -> HashMap<char, Finger> {
         ("mn", RightIndex),
         ("e", RightMiddle),
         ("i", RightRing),
-        ("o;", RightPinky),
+        ("o'", RightPinky),
         ("z", LeftPinky),
         ("x", LeftRing),
         ("c", LeftMiddle),
@@ -473,6 +600,7 @@ pub struct TypingEngine {
     pub layout: KeyboardLayout,
     pub keymap: HashMap<char, Finger>,
     pub stats: HashMap<Finger, FingerStats>,
+    pub legacy_accuracy: HashMap<Finger, f64>,
     pub thumb_preference: ThumbPreference,
     pub last_char: Option<char>,
 }
@@ -503,6 +631,7 @@ impl TypingEngine {
             layout,
             keymap,
             stats,
+            legacy_accuracy: HashMap::new(),
             thumb_preference,
             last_char: None,
         }
@@ -547,7 +676,12 @@ impl TypingEngine {
     }
 
     /// Records one keystroke with explicit preceding character context for space resolution.
-    pub fn record_keystroke_with_context(&mut self, expected: char, actual: char, prev: Option<char>) {
+    pub fn record_keystroke_with_context(
+        &mut self,
+        expected: char,
+        actual: char,
+        prev: Option<char>,
+    ) {
         let Some(finger) = self.finger_for_context(expected, prev) else {
             return; // untracked character (e.g. tab, unicode) - ignore
         };
@@ -569,17 +703,30 @@ impl TypingEngine {
     /// actually been used at least once. Returns `(finger, error_rate)`
     /// where `error_rate` is in `[0, 1]`.
     pub fn get_most_faulty_finger(&self) -> Option<(Finger, f64)> {
-        Finger::ALL
+        let measured = Finger::ALL
             .into_iter()
-            .filter_map(|f| {
-                let s = self.stats.get(&f)?;
-                if s.total_keystrokes == 0 {
-                    None
-                } else {
-                    Some((f, s.error_rate()))
-                }
+            .filter_map(|finger| {
+                let stat = self.stats.get(&finger)?;
+                (stat.total_keystrokes > 0 && stat.total_errors > 0)
+                    .then(|| (finger, stat.error_rate()))
             })
-            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        // Older snapshots recorded accuracy alone. Use their average as a
+        // fallback when no measured error counts are available.
+        measured.or_else(|| {
+            Finger::ALL
+                .into_iter()
+                .filter_map(|finger| {
+                    let accuracy = *self.legacy_accuracy.get(&finger)?;
+                    (self
+                        .stats
+                        .get(&finger)
+                        .is_none_or(|stat| stat.total_keystrokes == 0)
+                        && (0.0..100.0).contains(&accuracy))
+                    .then(|| (finger, 1.0 - accuracy / 100.0))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+        })
     }
 
     /// A snapshot of accuracy percentage per finger, keyed by the stable
@@ -651,7 +798,10 @@ mod tests {
             let map = build_keymap(layout);
             for c in 'a'..='z' {
                 assert!(map.contains_key(&c), "missing lowercase {c} in {layout:?}");
-                assert!(map.contains_key(&c.to_ascii_uppercase()), "missing uppercase {c} in {layout:?}");
+                assert!(
+                    map.contains_key(&c.to_ascii_uppercase()),
+                    "missing uppercase {c} in {layout:?}"
+                );
             }
             assert!(map.contains_key(&' '), "missing space in {layout:?}");
         }
@@ -660,7 +810,11 @@ mod tests {
     #[test]
     fn hand_predicates_partition_all_fingers() {
         for f in Finger::ALL {
-            assert_ne!(f.is_left_hand(), f.is_right_hand(), "{f:?} must be left OR right, not both or neither");
+            assert_ne!(
+                f.is_left_hand(),
+                f.is_right_hand(),
+                "{f:?} must be left OR right, not both or neither"
+            );
         }
     }
 
@@ -748,5 +902,28 @@ mod tests {
         assert_eq!(l, KeyboardLayout::Qwerty);
         l = l.prev();
         assert_eq!(l, KeyboardLayout::Dvorak);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    #[test]
+    fn displayed_keys_have_assignments_for_all_layouts() {
+        for layout in KeyboardLayout::ALL {
+            let engine = TypingEngine::new_with_options(layout, ThumbPreference::RightOnly);
+            for row in heatmap_rows(layout) {
+                for key in row {
+                    assert!(engine.finger_for(key).is_some(), "{layout:?}: {key:?}");
+                }
+            }
+            for shifted in "~!@#$%^&*()_+{}|:\"<>?".chars() {
+                let base = unshift_char(shifted).0;
+                assert_eq!(engine.finger_for(base), engine.finger_for(shifted));
+            }
+        }
+        let dh = heatmap_rows(KeyboardLayout::ColemakDh);
+        assert_eq!(dh[1][9], ';');
+        assert_eq!(dh[2][10], '\'');
     }
 }

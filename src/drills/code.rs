@@ -88,13 +88,20 @@ mod tests {
     fn test_generate_code_drill_symbols() {
         let drill = generate_code_drill(Level::Beginner, RoundLength::Words15);
         let text: String = drill.into_iter().collect();
-        assert!(text.contains('{') || text.contains('[') || text.contains("->") || text.contains("=>"));
+        assert!(
+            text.contains('{') || text.contains('[') || text.contains("->") || text.contains("=>")
+        );
     }
 
     #[test]
     fn test_generate_code_drill_advanced_rust() {
         let drill = generate_code_drill(Level::Advanced, RoundLength::Words15);
         let text: String = drill.into_iter().collect();
-        assert!(text.contains("fn") || text.contains("let") || text.contains("match") || text.contains("pub"));
+        assert!(
+            text.contains("fn")
+                || text.contains("let")
+                || text.contains("match")
+                || text.contains("pub")
+        );
     }
 }

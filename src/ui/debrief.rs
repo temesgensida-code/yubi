@@ -31,34 +31,34 @@ pub fn draw_debrief(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // Scorecard
+            Constraint::Length(4), // Scorecard
             Constraint::Min(10),   // Velocity Timeline + Choke Points
-            Constraint::Length(3), // Action Hotkeys
+            Constraint::Length(2), // Transition breakdown
         ])
         .split(area);
 
-    // 1. Scorecard Header
-    let flow_tag = if summary.consistency_pct >= 90.0 {
-        "Flow State"
-    } else if summary.consistency_pct >= 75.0 {
-        "Staccato"
-    } else {
-        "Hesitant"
-    };
-
-    let scorecard_text = format!(
-        "SPEED: {:.1} WPM   RAW: {:.1} WPM   ACCURACY: {:.1}%   CONSISTENCY: {:.0}% ({flow_tag})   TIME: {:.1}s   KEYS: {} ({} errs)",
-        summary.net_wpm,
-        summary.raw_wpm,
-        summary.accuracy_pct,
-        summary.consistency_pct,
-        summary.duration_secs,
-        summary.total_keystrokes,
-        summary.errors
-    );
-    let scorecard = Paragraph::new(scorecard_text)
-        .alignment(Alignment::Center)
-        .block(theme.block_focused("Round Completed! (Practice Debrief)"));
+    let scorecard = Paragraph::new(vec![
+        Line::styled(
+            format!(
+                "{:.1} WPM net  •  {:.1} WPM raw  •  Accuracy {}",
+                summary.net_wpm,
+                summary.raw_wpm,
+                super::percent(summary.accuracy_pct)
+            ),
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Line::from(format!(
+            "Keys {}  •  Errors {}  •  Rhythm {}  •  {:.1}s",
+            summary.total_keystrokes,
+            summary.errors,
+            super::percent(summary.consistency_pct),
+            summary.duration_secs
+        )),
+    ])
+    .alignment(Alignment::Center)
+    .block(theme.block_focused("Round results"));
     frame.render_widget(scorecard, rows[0]);
 
     // 2. Main Middle Area: Chart on Left (55%), Choke points on Right (45%)
@@ -130,73 +130,74 @@ pub fn draw_debrief(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let mut bigram_lines: Vec<Line> = Vec::new();
     if summary.slowest_bigrams.is_empty() {
         bigram_lines.push(Line::from(Span::styled(
-            "No hesitation transitions recorded (smooth cadence).",
+            "Insufficient repeated transitions.",
             Style::default().fg(theme.muted),
         )));
     } else {
-        for (i, ((c1, c2), avg_ms)) in summary.slowest_bigrams.iter().take(5).enumerate() {
-            let f1 = app
-                .engine
-                .finger_for(*c1)
-                .map(|f| f.to_string())
-                .unwrap_or_else(|| "—".to_string());
-            let f2 = app
-                .engine
-                .finger_for(*c2)
-                .map(|f| f.to_string())
-                .unwrap_or_else(|| "—".to_string());
-            let text = format!("{}. '{}' ➔ '{}' ({} ➔ {}): {:.0}ms", i + 1, c1, c2, f1, f2, avg_ms);
-            let style = if *avg_ms > 250.0 {
-                Style::default().fg(theme.error).add_modifier(Modifier::BOLD)
-            } else if *avg_ms > 180.0 {
-                Style::default().fg(theme.warning)
-            } else {
-                Style::default().fg(theme.brand)
-            };
-            bigram_lines.push(Line::from(Span::styled(text, style)));
+        for ((c1, c2), avg_ms) in summary.slowest_bigrams.iter().take(4) {
+            let text = format!(
+                "{} → {}   {:.0}ms",
+                display_char(*c1),
+                display_char(*c2),
+                avg_ms
+            );
+            bigram_lines.push(Line::styled(text, Style::default().fg(theme.accent)));
         }
     }
-    let bigram_para = Paragraph::new(bigram_lines).block(theme.block("Slowest Transitions & Hesitations"));
+    let bigram_para = Paragraph::new(bigram_lines).block(theme.block("Slowest bigrams"));
     frame.render_widget(bigram_para, right_rows[0]);
 
     // Mistake Substitutions
     let mut mistake_lines: Vec<Line> = Vec::new();
     if summary.mistake_counts.is_empty() {
         mistake_lines.push(Line::from(Span::styled(
-            "100% Precision! Zero mistakes made.",
-            Style::default().fg(theme.correct).add_modifier(Modifier::BOLD),
+            if summary.total_keystrokes == 0 {
+                "No input recorded."
+            } else {
+                "No mistakes recorded."
+            },
+            Style::default()
+                .fg(theme.correct)
+                .add_modifier(Modifier::BOLD),
         )));
     } else {
-        let mut spans: Vec<Span> = Vec::new();
-        for ((exp, act), cnt) in summary.mistake_counts.iter().take(8) {
-            let exp_str = if *exp == ' ' { "␣" } else { &exp.to_string() };
-            let act_str = if *act == ' ' { "␣" } else { &act.to_string() };
-            spans.push(Span::styled(
-                format!(" '{exp_str}'➔'{act_str}' ({}x) ", cnt),
-                Style::default().fg(theme.error).add_modifier(Modifier::BOLD),
+        for ((exp, act), count) in summary.mistake_counts.iter().take(4) {
+            mistake_lines.push(Line::styled(
+                format!("{} → {}   ×{count}", display_char(*exp), display_char(*act)),
+                Style::default().fg(theme.error),
             ));
         }
-        mistake_lines.push(Line::from(spans));
     }
     let mistake_para = Paragraph::new(mistake_lines).block(theme.block("Mistake Substitutions"));
     frame.render_widget(mistake_para, right_rows[1]);
 
-    // 3. Bottom Action Bar
-    let action_spans = vec![
-        Span::styled("Actions: ", Style::default().fg(theme.title).add_modifier(Modifier::BOLD)),
-        Span::styled("[r] ", Style::default().fg(theme.correct).add_modifier(Modifier::BOLD)),
-        Span::styled("Retry same text   ", Style::default().fg(theme.untyped)),
-        Span::styled("[w] ", Style::default().fg(theme.warning).add_modifier(Modifier::BOLD)),
-        Span::styled("Drill weak   ", Style::default().fg(theme.untyped)),
-        Span::styled("[Enter] ", Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)),
-        Span::styled("Next round   ", Style::default().fg(theme.untyped)),
-        Span::styled("[Tab] ", Style::default().fg(theme.brand).add_modifier(Modifier::BOLD)),
-        Span::styled("Dashboard   ", Style::default().fg(theme.untyped)),
-        Span::styled("[Esc] ", Style::default().fg(theme.muted).add_modifier(Modifier::BOLD)),
-        Span::styled("Setup", Style::default().fg(theme.untyped)),
-    ];
-    let action_para = Paragraph::new(Line::from(action_spans))
-        .alignment(Alignment::Center)
-        .block(theme.block("Controls"));
-    frame.render_widget(action_para, rows[2]);
+    let mut transitions: Vec<_> = summary.transitions.iter().collect();
+    transitions.sort_by_key(|(class, _)| class.label());
+    let text = transitions
+        .iter()
+        .filter_map(|(class, timing)| {
+            timing
+                .average()
+                .map(|avg| format!("{} {:.0}ms", class.label(), avg))
+        })
+        .collect::<Vec<_>>()
+        .join("  •  ");
+    frame.render_widget(
+        Paragraph::new(if text.is_empty() {
+            "Transition sample pending".into()
+        } else {
+            text
+        })
+        .wrap(ratatui::widgets::Wrap { trim: true })
+        .style(Style::default().fg(theme.muted)),
+        rows[2],
+    );
+}
+
+fn display_char(c: char) -> String {
+    match c {
+        ' ' => "␣".into(),
+        '\n' => "↵".into(),
+        _ => c.to_string(),
+    }
 }

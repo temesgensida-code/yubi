@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  Built with 100% Rust and Ratatui. Pure local execution, zero web dependencies, sub-millisecond in-memory rendering.
+  Built with 100% Rust and Ratatui. Pure local execution, zero web dependencies, responsive, local rendering.
 </p>
 
 ---
@@ -18,14 +18,12 @@
 
 Yubi is an interactive terminal typing trainer designed to accelerate touch-typing velocity, eliminate cognitive hesitations, and balance finger workloads through real-time sensory biofeedback and native in-terminal diagnostics.
 
-```
-+----------------------------------------------------------------------------------------------------------------------+
-| Yubi — Progress Dashboard                                                                                            |
-| Sessions: 42 • Avg: 68.2 WPM • Peak: 94.1 WPM • Acc: 96.4% • Strokes: 12,450 (320 errs) • Streak (≥90%): 8          |
-| Filters [f]: Time: All Time [t] | Level: All [l] | Mode: All [m]   (Showing 42 of 42 sessions)                       |
-+----------------------------------------------------------------------------------------------------------------------+
-| [1] Trends & Progress  |  [2] Keyboard Heatmap  |  [3] Finger Load  |  [4] Level Comparison  |  [5] Session History  |
-+----------------------------------------------------------------------------------------------------------------------+
+```text
+ YUBI   Progress dashboard
+Rounds 42/42   Avg 68.2   Peak 94.1 WPM   Acc 96.4%
+Keys 12450   Errors 320   ≥90% streak 8
+[t] All  [l] All  [m] All  [k] All
+ 1 Trends │ 2 Keys │ 3 Fingers │ 4 Levels │ 5 History
 ```
 
 ---
@@ -33,9 +31,9 @@ Yubi is an interactive terminal typing trainer designed to accelerate touch-typi
 ## 🚀 Key Features
 
 ### 1. Biomechanical Speed Acceleration
-- **Ghost Pacer & Real-time Delta**: Visual velocity cursor gliding at target or personal-best WPM, accompanied by an instant dynamic pace badge (`▲ +6.4 WPM` / `▼ -3.2 WPM`).
+- **Ghost Pacer & Real-time Delta**: Visual velocity cursor gliding at target or personal-best WPM, accompanied by an instant dynamic pace badge (`+6.4 WPM` / `-3.2 WPM`).
 - **Burst / Sprint Engine**: Timed countdown rounds (15s, 30s, 60s) with infinite streaming word replenishment, plus 5-word micro-bursts to push neuromuscular speed ceilings.
-- **Auto-Stepping Burst Ladder**: Automatically steps target pacing by `+5 WPM` when completing rounds with $\ge 96\%$ accuracy.
+- **Auto-Stepping Burst Ladder**: Automatically raises fixed targets by `+5 WPM` when a round meets the current speed target and at least 96% accuracy.
 - **Inter-Key Interval (IKI) Tracking**: Measures millisecond latency between consecutive keystrokes ($\text{IKI}_n = t_n - t_{n-1}$) and classifies transitions (Alternating Hands, Same-Hand Rolls, Same-Finger Leaps, and Weak-Finger Hesitations).
 
 ### 2. Live Sensory Biofeedback
@@ -47,10 +45,10 @@ Yubi is an interactive terminal typing trainer designed to accelerate touch-typi
 ### 3. Native 5-Tab TUI Dashboard
 - **[1] Trends & Progression**: Dual Braille continuous curves tracking WPM and accuracy over time, with dynamic target benchmarks.
 - **[2] Keyboard Heatmap & Inspector**: Interactive QWERTY matrix with three visualization modes (`Finger Accuracy`, `Key Errors`, `Keystroke Load`) and an arrow-key-navigated Key Inspector.
-- **[3] Finger Load & Biomechanical Balance**: Comparative horizontal progress bars analyzing Workload Share %, Latency Index, and Accuracy Precision % across all 10 fingers, accompanied by Left vs. Right hand symmetry metrics and ergonomic diagnostics.
+- **[3] Finger Load & Biomechanical Balance**: Comparative horizontal progress bars analyzing Workload Share %, measured average IKI, and Accuracy Precision % across all 10 fingers, accompanied by Left vs. Right hand symmetry metrics and ergonomic diagnostics.
 - **[4] Level & Mode Comparison**: Comparative performance matrices segmented across difficulty levels (Beginner, Intermediate, Advanced) and training modes.
 - **[5] Session History Table**: Scrollable chronological data log with date, duration, speed, accuracy, stroke/error counts, average IKI, and rhythm consistency.
-- **In-TUI Slicing & Filter Engine**: Seamlessly filter all analytics by Time (`All`, `Last 7 Days`, `Last 30 Days`), Level, and Mode.
+- **In-TUI Slicing & Filter Engine**: Filter analytics by time, level, mode, and keyboard layout.
 
 ### 4. Advanced Training Content Banks
 - **Rust Programming Syntax Practice**: Dedicated programming practice domain featuring 8 core syntactic topics across 3 graduated difficulty levels (Beginner, Intermediate, Advanced):
@@ -71,7 +69,7 @@ Yubi is an interactive terminal typing trainer designed to accelerate touch-typi
 - **Developer Syntax & Code Mode**: Curated code banks across TypeScript, Python, and synthetic symbol sprints (`{}`, `[]`, `<>`, `->`, `=>`, `::`, `!=`, `&&`, `||`).
 
 ### 5. Ergonomics & Customization
-- **Multi-Layout Support**: Native key attribution for **QWERTY**, **Colemak**, **Colemak-DH**, and **Dvorak**.
+- **Multi-Layout Support**: Native key attribution for **QWERTY**, **Colemak**, **Colemak-DH (ortholinear)**, and **Dvorak**.
 - **Thumb Preference**: Spacebar thumb selection for **Right Thumb**, **Left Thumb**, or **Auto-Alternating** based on hand opposition.
 - **Color Themes**: Centralized theme palette switchable at runtime with `<F2>`:
   - *Catppuccin Mocha*
@@ -84,6 +82,17 @@ Yubi is an interactive terminal typing trainer designed to accelerate touch-typi
 
 ---
 
+## Scoring and local data
+
+- **Net WPM** is the number of correctly entered characters remaining in the prompt, divided by five and by elapsed minutes.
+- **Raw WPM** uses every actual practice-character attempt. Accuracy is correct attempts divided by all attempts. Backspace and automatic indentation do not count as practice attempts; corrected mistakes remain part of the results.
+- IKI is measured between consecutive practice-key events using a monotonic clock. Editing breaks the measured transition. Finger latency uses successful key transitions. Cadence uses a rolling 15-interval window in practice and all measured intervals in the debrief.
+- Empty timed rounds are unscored. Missing historical measurements appear as `—`.
+- With tracking enabled, new round summaries are appended to `history.jsonl` beneath the existing `fingertrack` configuration directory. Legacy `history.json` is read alongside the journal, and damaged records are preserved with a warning. Older records keep their original scoring semantics and may lack newer measurements. The dashboard counts legacy rounds separately, and Personal Best uses new net scores when available. Accuracy-only legacy finger data can still guide practice, without inventing stroke counts.
+- With tracking disabled, new rounds stay in memory for the current process. Preferences are saved independently, and `[p]` toggles tracking in Setup.
+
+The interface supports terminals of at least 60×20. A larger terminal displays the full keyboard during practice.
+
 ## ⌨️ Keybindings Reference
 
 ### Setup Screen
@@ -93,6 +102,9 @@ Yubi is an interactive terminal typing trainer designed to accelerate touch-typi
 | `←` / `→` | Cycle option values |
 | `Enter` | Launch typing round |
 | `F2` | Cycle color theme |
+| `d` | Open the progress dashboard |
+| `p` | Toggle saving new rounds |
+| `s` | Retry unsaved rounds |
 | `Esc` | Quit Yubi |
 
 ### Practice Round (`Mode::Typing`)
@@ -101,7 +113,7 @@ Yubi is an interactive terminal typing trainer designed to accelerate touch-typi
 | Any Printable Character | Type expected character |
 | `Backspace` | Correct last mistake |
 | `Ctrl+W` / `Ctrl+Backspace` | Fast delete previous word |
-| `Ctrl+R` | Instant round restart with new text |
+| `Ctrl+R` | Restart the current prompt |
 | `F2` | Cycle color theme |
 | `Esc` | Return to Setup / Cancel round |
 
@@ -121,42 +133,46 @@ Yubi is an interactive terminal typing trainer designed to accelerate touch-typi
 | `Tab` / `Shift+Tab` | Cycle next / previous dashboard tab |
 | `t` / `T` | Cycle Time Filter (`All Time` $\to$ `Last 7 Days` $\to$ `Last 30 Days`) |
 | `l` / `L` | Cycle Level Filter (`All` $\to$ `Beginner` $\to$ `Intermediate` $\to$ `Advanced`) |
-| `m` / `M` | Cycle Mode Filter (`All` $\to$ `Targeted` $\to$ `Random`) |
+| `m` / `M` | Cycle Mode Filter (All, Targeted, Random, Bigram Ladder, Code Syntax, Rust Code) |
+| `k` / `K` | Cycle keyboard layout filter |
 | `h` / `H` | Cycle Heatmap Mode (*Tab 2 only*: `Accuracy` $\to$ `Errors` $\to$ `Load`) |
 | `↑` / `↓` / `←` / `→` | Navigate keys on virtual keyboard (*Tab 2*) |
 | `↑` / `↓` / `PgUp` / `PgDn` | Scroll session log rows and pages (*Tab 5*) |
 | `Home` / `End` | Jump to first / last session (*Tab 5*) |
-| `r` | Return to Setup screen |
-| `Esc` / `q` | Quit Yubi |
+| `r` / `Esc` | Return to Setup screen |
+| `s` | Retry unsaved rounds |
+| `q` | Quit Yubi |
 
 ---
 
 ## 📦 Installation & Building
 
 ### Prerequisites
-- A working Rust toolchain (Rust 1.75+ recommended).
+- A working Rust toolchain (Rust 1.89+ required).
 
-### single run settup
+### One-command installation
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/temesgensida-code/yubi/main/install.sh | bash
 ```
- 
+
+The installer checks the release SHA-256 before installing a binary. If a verified asset is unavailable, it builds the locked Rust source. Add `~/.local/bin` to your PATH if needed.
+
 ### Building from Source
 ```bash
-git clone https://github.com/temesgensida/yubi.git
+git clone https://github.com/temesgensida-code/yubi.git
 cd yubi
-cargo build --release
+cargo build --locked --release
 ```
 
 Run directly:
 ```bash
-cargo run --release
+cargo run --locked --release
 ```
 
 Install binary locally:
 ```bash
-cargo install --path .
+cargo install --locked --path .
 ```
 
 ---
@@ -165,15 +181,17 @@ cargo install --path .
 
 Run the full automated test suite:
 ```bash
-cargo test
+cargo test --locked
 ```
 
-Check all targets and documentation:
+Check all targets, formatting and lints:
 ```bash
-cargo check --all-targets
+cargo check --locked --all-targets
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
 ---
 
 ## 📄 License
-MIT License. Open source and free for all typists and developers.
+[MIT License](LICENSE).

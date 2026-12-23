@@ -17,7 +17,7 @@ use ratatui::{
 };
 
 use crate::app::App;
-use crate::finger::{Finger, KeyboardLayout};
+use crate::finger::{layout_rows, unshift_char, Finger, KeyboardLayout};
 use crate::theme::Theme;
 
 /// Thermal energy state of a single physical key.
@@ -82,40 +82,12 @@ impl LiveKeyboardState {
         self.keys
             .iter()
             .filter(|(_, s)| s.heat > 0.05)
-            .max_by(|a, b| a.1.heat.partial_cmp(&b.1.heat).unwrap_or(std::cmp::Ordering::Equal))
+            .max_by(|a, b| {
+                a.1.heat
+                    .partial_cmp(&b.1.heat)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .map(|(c, s)| (*c, s.heat))
-    }
-}
-
-/// Normalizes a character into its physical base key and whether Shift is required.
-pub fn unshift_char(c: char) -> (char, bool) {
-    if c.is_ascii_uppercase() {
-        (c.to_ascii_lowercase(), true)
-    } else {
-        match c {
-            '~' => ('`', true),
-            '!' => ('1', true),
-            '@' => ('2', true),
-            '#' => ('3', true),
-            '$' => ('4', true),
-            '%' => ('5', true),
-            '^' => ('6', true),
-            '&' => ('7', true),
-            '*' => ('8', true),
-            '(' => ('9', true),
-            ')' => ('0', true),
-            '_' => ('-', true),
-            '+' => ('=', true),
-            '{' => ('[', true),
-            '}' => (']', true),
-            '|' => ('\\', true),
-            ':' => (';', true),
-            '"' => ('\'', true),
-            '<' => (',', true),
-            '>' => ('.', true),
-            '?' => ('/', true),
-            other => (other.to_ascii_lowercase(), false),
-        }
     }
 }
 
@@ -129,43 +101,9 @@ fn is_home_row_anchor(c: char, layout: KeyboardLayout) -> bool {
     }
 }
 
-/// Generates the 5 keyboard rows for the specified layout.
-fn layout_rows(layout: KeyboardLayout) -> [&'static [&'static str]; 5] {
-    match layout {
-        KeyboardLayout::Qwerty => [
-            &["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "Bksp"],
-            &["Tab", "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "[", "]", "\\"],
-            &["Caps", "a", "s", "d", "f", "g", "h", "j", "k", "l", ";", "'", "Enter"],
-            &["Shift", "z", "x", "c", "v", "b", "n", "m", ",", ".", "/", "Shift"],
-            &["Ctrl", "Alt", "Space", "Alt", "Ctrl"],
-        ],
-        KeyboardLayout::Colemak => [
-            &["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "Bksp"],
-            &["Tab", "q", "w", "f", "p", "g", "j", "l", "u", "y", ";", "[", "]", "\\"],
-            &["Caps", "a", "r", "s", "t", "d", "h", "n", "e", "i", "o", "'", "Enter"],
-            &["Shift", "z", "x", "c", "v", "b", "k", "m", ",", ".", "/", "Shift"],
-            &["Ctrl", "Alt", "Space", "Alt", "Ctrl"],
-        ],
-        KeyboardLayout::ColemakDh => [
-            &["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "Bksp"],
-            &["Tab", "q", "w", "f", "p", "b", "j", "l", "u", "y", "'", "[", "]", "\\"],
-            &["Caps", "a", "r", "s", "t", "g", "m", "n", "e", "i", "o", ";", "Enter"],
-            &["Shift", "z", "x", "c", "d", "v", "k", "h", ",", ".", "/", "Shift"],
-            &["Ctrl", "Alt", "Space", "Alt", "Ctrl"],
-        ],
-        KeyboardLayout::Dvorak => [
-            &["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "[", "]", "Bksp"],
-            &["Tab", "'", ",", ".", "p", "y", "f", "g", "c", "r", "l", "/", "=", "\\"],
-            &["Caps", "a", "o", "e", "u", "i", "d", "h", "t", "n", "s", "-", "Enter"],
-            &["Shift", ";", "q", "j", "k", "x", "b", "m", "w", "v", "z", "Shift"],
-            &["Ctrl", "Alt", "Space", "Alt", "Ctrl"],
-        ],
-    }
-}
-
 /// Renders the live interactive keyboard & thermal heatmap.
 pub fn draw_live_keyboard(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    if area.height < 3 || area.width < 40 {
+    if area.height == 0 || area.width < 20 {
         return;
     }
 
@@ -193,7 +131,7 @@ pub fn draw_live_keyboard(frame: &mut Frame, area: Rect, app: &App, theme: &Them
 
     let (need_left_shift, need_right_shift) = if is_shifted {
         match active_finger {
-            Some(f) if f.is_left_hand() => (false, true),  // Right shift for left hand key
+            Some(f) if f.is_left_hand() => (false, true), // Right shift for left hand key
             Some(f) if f.is_right_hand() => (true, false), // Left shift for right hand key
             _ => (false, true),
         }
@@ -203,7 +141,15 @@ pub fn draw_live_keyboard(frame: &mut Frame, area: Rect, app: &App, theme: &Them
 
     // If height is compact (< 7 rows), render the 1-line or 2-line condensed strip
     if area.height < 7 {
-        draw_compact_strip(frame, area, app, theme, active_char, active_finger, is_shifted);
+        draw_compact_strip(
+            frame,
+            area,
+            app,
+            theme,
+            active_char,
+            active_finger,
+            is_shifted,
+        );
         return;
     }
 
@@ -232,6 +178,8 @@ pub fn draw_live_keyboard(frame: &mut Frame, area: Rect, app: &App, theme: &Them
 
             let is_active_key = if is_space_key {
                 active_char == Some(' ')
+            } else if key_str == "Enter" {
+                active_char == Some('\n')
             } else if is_l_shift {
                 need_left_shift
             } else if is_r_shift {
@@ -243,13 +191,18 @@ pub fn draw_live_keyboard(frame: &mut Frame, area: Rect, app: &App, theme: &Them
                 false
             };
 
-            let heat = if key_str.len() == 1 {
+            let heat = if is_space_key {
+                app.keyboard_state.heat_for(' ')
+            } else if key_str == "Enter" {
+                app.keyboard_state.heat_for('\n')
+            } else if key_str.len() == 1 {
                 app.keyboard_state.heat_for(key_str.chars().next().unwrap())
             } else {
                 0.0
             };
 
-            let is_anchor = key_str.len() == 1 && is_home_row_anchor(key_str.chars().next().unwrap(), app.layout);
+            let is_anchor = key_str.len() == 1
+                && is_home_row_anchor(key_str.chars().next().unwrap(), app.layout);
 
             // Determine styling based on active state and thermal heat
             let style = if is_active_key {
@@ -263,11 +216,15 @@ pub fn draw_live_keyboard(frame: &mut Frame, area: Rect, app: &App, theme: &Them
                     .bg(theme.error)
                     .add_modifier(Modifier::BOLD)
             } else if heat > 0.3 {
-                Style::default().fg(theme.warning).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(theme.warning)
+                    .add_modifier(Modifier::BOLD)
             } else if heat > 0.05 {
                 Style::default().fg(theme.brand)
             } else if is_anchor {
-                Style::default().fg(theme.title).add_modifier(Modifier::UNDERLINED)
+                Style::default()
+                    .fg(theme.title)
+                    .add_modifier(Modifier::UNDERLINED)
             } else {
                 Style::default().fg(theme.untyped)
             };
@@ -299,7 +256,9 @@ pub fn draw_live_keyboard(frame: &mut Frame, area: Rect, app: &App, theme: &Them
     let next_desc = match next_char {
         Some(c) => {
             let prev = active_char;
-            let f_str = app.engine.finger_for_context(c, prev)
+            let f_str = app
+                .engine
+                .finger_for_context(c, prev)
                 .map(|f| f.to_string())
                 .unwrap_or_else(|| "—".to_string());
             format!("Next:   [{}] -> {}", char_display(c), f_str)
@@ -309,26 +268,37 @@ pub fn draw_live_keyboard(frame: &mut Frame, area: Rect, app: &App, theme: &Them
 
     let chord_desc = if is_shifted {
         if need_left_shift {
-            "Chord:  Left Shift (Right Hand Key)".to_string()
+            "Chord: Left Shift".to_string()
         } else {
-            "Chord:  Right Shift (Left Hand Key)".to_string()
+            "Chord: Right Shift".to_string()
         }
     } else {
-        "Chord:  None (Unshifted)".to_string()
+        "Chord: none".to_string()
     };
 
     let heat_desc = match app.keyboard_state.hottest_key() {
         Some((k, heat)) => {
-            let tag = if heat > 0.7 { "Critical Glow" } else if heat > 0.3 { "Hot" } else { "Warm" };
-            format!("Mistake Heat: [{k}] {tag} ({:.0}%)", heat * 100.0)
+            let tag = if heat > 0.7 {
+                "Critical Glow"
+            } else if heat > 0.3 {
+                "Hot"
+            } else {
+                "Warm"
+            };
+            format!("Heat: [{}] {tag} ({:.0}%)", char_display(k), heat * 100.0)
         }
         None => "Mistake Heat: All Keys Cool".to_string(),
     };
 
-    let layout_desc = format!("Layout: {} (Home Anchor)", app.layout.label());
+    let layout_desc = format!("Layout: {:?}", app.layout);
 
     let side_lines = vec![
-        Line::from(Span::styled(active_desc, Style::default().fg(theme.correct).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            active_desc,
+            Style::default()
+                .fg(theme.correct)
+                .add_modifier(Modifier::BOLD),
+        )),
         Line::from(Span::styled(next_desc, Style::default().fg(theme.accent))),
         Line::from(Span::styled(chord_desc, Style::default().fg(theme.warning))),
         Line::from(Span::styled(heat_desc, Style::default().fg(theme.error))),
@@ -340,7 +310,11 @@ pub fn draw_live_keyboard(frame: &mut Frame, area: Rect, app: &App, theme: &Them
 }
 
 fn char_display(c: char) -> String {
-    if c == ' ' { "␣".to_string() } else { c.to_string() }
+    match c {
+        ' ' => "␣".into(),
+        '\n' => "↵".into(),
+        _ => c.to_string(),
+    }
 }
 
 fn draw_compact_strip(
@@ -358,20 +332,33 @@ fn draw_compact_strip(
         (None, _) => "KEY: —".to_string(),
     };
 
-    let chord_str = if is_shifted { "CHORD: [Shift]" } else { "CHORD: None" };
+    let chord_str = if is_shifted {
+        if active_finger.is_some_and(|f| f.is_left_hand()) {
+            "Right Shift"
+        } else {
+            "Left Shift"
+        }
+    } else {
+        "No Shift"
+    };
     let heat_str = match app.keyboard_state.hottest_key() {
-        Some((k, h)) => format!("HEAT: [{k}] {:.0}%", h * 100.0),
+        Some((k, h)) => format!("HEAT: [{}] {:.0}%", char_display(k), h * 100.0),
         None => "HEAT: Cool".to_string(),
     };
 
-    let line = Line::from(vec![
-        Span::styled(format!("{active_str}   "), Style::default().fg(theme.correct).add_modifier(Modifier::BOLD)),
-        Span::styled(format!("{chord_str}   "), Style::default().fg(theme.warning)),
-        Span::styled(format!("LAYOUT: {}   ", app.layout.label()), Style::default().fg(theme.accent)),
-        Span::styled(heat_str, Style::default().fg(theme.error)),
-    ]);
-
-    let para = Paragraph::new(line).alignment(Alignment::Center);
+    let lines = vec![
+        Line::styled(
+            format!("{active_str}  •  {chord_str}"),
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Line::styled(
+            format!("{}  •  {heat_str}", app.layout.label()),
+            Style::default().fg(theme.muted),
+        ),
+    ];
+    let para = Paragraph::new(lines).alignment(Alignment::Center);
     frame.render_widget(para, area);
 }
 
